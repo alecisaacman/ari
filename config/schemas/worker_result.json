@@ -1,0 +1,19 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "summary", "files_changed", "tests_run", "open_questions"],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": ["done", "partial", "blocked"],
+      "description": "done: the task is finished. partial: some of it is done. blocked: nothing useful could be done without Alec."
+    },
+    "summary": {
+      "type": "string",
+      "description": "Two or three plain sentences for Alec: what was done, and anything left. For a review: approve or request changes, and why."
+    },
+    "files_changed": {"type": "array", "items": {"type": "string"}},
+    "tests_run": {"type": "array", "items": {"type": "string"}},
+    "open_questions": {"type": "array", "items": {"type": "string"}}
+  }
+}

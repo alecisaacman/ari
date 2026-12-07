@@ -10,6 +10,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
+from ..core import pause as _pause
+
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 WorkerBackendMode = Literal["stub", "command"]
 RETRYABLE_PATTERNS = ("timed out", "timeout", "temporar", "connection reset", "network")
@@ -131,6 +133,19 @@ def _invoke_worker_command(
 ) -> WorkerInvocationResult:
     command = [*command_prefix, prompt]
     resolved_cwd = str(Path(cwd or Path.cwd()).expanduser().resolve())
+    pause_state = _pause.get_pause_state()
+    if pause_state["paused"]:
+        # `ari pause` holds every worker, not only the engine's file and command tools.
+        return WorkerInvocationResult(
+            backend=backend,
+            command=command,
+            cwd=resolved_cwd,
+            success=False,
+            retryable=False,
+            exit_code=-1,
+            stdout="",
+            stderr=f"ARI is paused ({pause_state.get('reason') or 'no reason given'}); the worker was not started.",
+        )
     try:
         completed = runner(
             command,

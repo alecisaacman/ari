@@ -42,6 +42,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from ari_core.builds import APPROVED, BUILDING, BUILT, DONE, SHIPPING, STUCK
 from ari_core.core.env import ari_home
+from ari_core.core.pause import is_paused
 
 CLAUDE_TIMEOUT_SECONDS = 2 * 60 * 60
 TEST_TIMEOUT_SECONDS = 20 * 60
@@ -156,6 +157,8 @@ class Builder:
         Returns the brief to build from, or why there's nothing to build. A build left
         `building` for hours (a session that died) goes back to approved first.
         """
+        if is_paused():
+            return "paused: `ari resume` first"
         for stale in session.scalars(select(BuildProposalRow).where(BuildProposalRow.status == BUILDING)):
             started = stale.built_at or stale.decided_at
             if started is None or now - _utc(started) > ABANDONED_AFTER:

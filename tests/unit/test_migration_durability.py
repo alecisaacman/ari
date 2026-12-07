@@ -236,7 +236,7 @@ def test_failed_migration_rolls_back_every_statement_and_records_nothing(
 ) -> None:
     migrations = scratch / "with-broken"
     shutil.copytree(MIGRATIONS_DIR, migrations)
-    (migrations / "0007_broken.sql").write_text(
+    (migrations / "0099_broken.sql").write_text(
         "create table probe_created(x text);\n"
         "alter table ari_execution_tasks add column probe_column text;\n"
         "alter table ari_execution_dispatch_fences rename column lock_path to probe_path;\n"
@@ -254,11 +254,11 @@ def test_failed_migration_rolls_back_every_statement_and_records_nothing(
     assert _versions(db_path) == VERSIONS
 
     # An unrecorded migration may be corrected and then applies cleanly.
-    (migrations / "0007_broken.sql").write_text(
+    (migrations / "0099_broken.sql").write_text(
         "create table probe_created(x text);\n", encoding="utf-8"
     )
     initialize_database(db_path=db_path, migrations_dir=migrations)
-    assert _versions(db_path) == [*VERSIONS, "0007_broken"]
+    assert _versions(db_path) == [*VERSIONS, "0099_broken"]
 
 
 def test_statement_splitting_respects_literals_and_comments(scratch: Path) -> None:

@@ -15,6 +15,8 @@ from .brain_cli import (
 )
 from .core.paths import DB_PATH
 from .core.pause import handle_pause, handle_paused, handle_resume
+from .modules.conductor.cli import add_parsers as add_conductor_parsers
+from .modules.conductor.cli import handle as handle_conductor
 from .modules.career.api import (
     handle_career_command_center,
     handle_career_next,
@@ -184,6 +186,25 @@ def _local_help_text(args: list[str]) -> str:
     """Return stable local help text for ARI CLI surfaces."""
     joined = " ".join(args)
 
+    if joined.startswith("coord"):
+        return """ARI CLI — conductor help
+
+ARI routes coding work between Claude Code and Codex on your own plans.
+
+  coord add "TASK" [--paths P ...] [--repo DIR] [--done-when TEXT]
+      Add a task. Start it with "claude:" or "codex:" to pick the agent.
+  coord tick [--now] [--stub]
+      Dispatch what can run, run the agents together, record results.
+  coord review TASK      One review of a built branch by the other agent.
+  coord status           Tasks, agents, caps and pause.
+  coord usage [--runs]   What each agent run used.
+  coord done TASK        You accepted the branch (merge or ship it yourself).
+  coord drop TASK        You don't want it.
+  coord worker claude|codex on|off
+
+`ari pause` stops dispatch and stops agents that are running.
+See docs/execution/conductor.md."""
+
     if joined.startswith("execution"):
         return """ARI CLI — execution help
 
@@ -260,6 +281,7 @@ TOP_LEVEL_COMMANDS = {
     "pause",
     "resume",
     "paused",
+    "coord",
     *LEGACY_NETWORKING_TOP_LEVEL,
     *LEGACY_DOCUMENTATION_TOP_LEVEL,
 }
@@ -2525,6 +2547,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_runtime_parsers(subparsers)
     _add_legacy_alias_parsers(subparsers)
     _add_control_parsers(subparsers)
+    add_conductor_parsers(subparsers)
     return parser
 
 
@@ -3034,6 +3057,9 @@ def main(argv: list[str] | None = None, db_path: Path = DB_PATH) -> int:
             return handle_runtime_smoke_test(args)
         if args.runtime_command == "playground-run":
             return handle_runtime_playground_run(args)
+
+    if args.command == "coord":
+        return handle_conductor(args, db_path=db_path)
 
     if args.command == "pause":
         return handle_pause(args)

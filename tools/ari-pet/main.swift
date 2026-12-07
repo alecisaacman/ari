@@ -1,5 +1,5 @@
 // Desktop pets: a small character that lives on top of the desktop, apart from its app.
-// One program, one character per app bundle: ARI's owl reads ~/ARI/state/pet-status.json
+// One program, one character per app bundle: ARI's hummingbird reads ~/ARI/state/pet-status.json
 // (written by ARI's poller); Claude's golden retriever reads Claude's local session files.
 // Neither calls a model or an API. Drag a pet anywhere: it leans, flaps or paddles, and
 // dangles with the drag. Click it to open its app; hover for a status line.
@@ -8,7 +8,7 @@ import SwiftUI
 
 enum Mood { case idle, thinking, alert, asleep, outOfCredits, offline }
 enum DragPose { case none, left, right, up, down }
-enum Character { case owl, retriever }
+enum Character { case hummingbird, retriever }
 
 struct Reading {
     var mood: Mood
@@ -40,6 +40,15 @@ struct AriStatus: Decodable {
     let spend: String
     let needsYou: Int
     let latest: String?
+    // Written by ARI's conductor: which agent (Claude or Codex) holds which task.
+    let coordination: Coordination?
+}
+
+struct Coordination: Decodable {
+    let claude: String?
+    let codex: String?
+    let paused: Bool?
+    let line: String?
 }
 
 let ariHome = URL(fileURLWithPath: ProcessInfo.processInfo.environment["ARI_HOME"] ?? NSHomeDirectory() + "/ARI")
@@ -62,6 +71,10 @@ func readAri() -> Reading {
     }
     if status.thinking { return Reading(mood: .thinking, summary: "Thinking about your message...", newsID: news, news: news) }
     if status.paused { return Reading(mood: .asleep, summary: "Paused. Say \"ARI resume\" when you want me.", newsID: news, news: news) }
+    if let coordination = status.coordination, let line = coordination.line, !line.isEmpty,
+       coordination.claude != nil || coordination.codex != nil {
+        return Reading(mood: .thinking, summary: line, newsID: news, news: news)
+    }
     if status.needsYou > 0 {
         let things = status.needsYou == 1 ? "thing needs" : "things need"
         return Reading(mood: .alert, summary: "\(status.needsYou) \(things) you. Click to open the hub.", newsID: news, news: news)
@@ -166,7 +179,7 @@ final class PetModel: ObservableObject {
     init(character: Character) { self.character = character }
 
     func poll() {
-        let reading = character == .owl ? readAri() : readClaude()
+        let reading = character == .hummingbird ? readAri() : readClaude()
         mood = reading.mood
         summary = reading.summary
         // Something new: say it, briefly. Nothing is said for what was already there at launch.
@@ -187,7 +200,7 @@ final class PetModel: ObservableObject {
     }
 }
 
-// MARK: - The owl
+// MARK: - The hummingbird (drawn when its photos aren't installed)
 
 extension Color {
     init(hex: UInt32) {
@@ -195,25 +208,26 @@ extension Color {
     }
 }
 
-struct Owl: View {
+struct Hummingbird: View {
     @ObservedObject var model: PetModel
 
     var body: some View {
         TimelineView(.animation) { context in
             let t = context.date.timeIntervalSinceReferenceDate
-            owl(at: t)
+            hummingbird(at: t)
         }
     }
 
     @ViewBuilder
-    func owl(at t: Double) -> some View {
+    func hummingbird(at t: Double) -> some View {
         let mood = model.mood
         let drag = model.drag
         let dull = mood == .offline || mood == .outOfCredits
-        let body = dull ? Color(hex: 0x6f7c88) : Color(hex: 0x3e5c76)
-        let wing = dull ? Color(hex: 0x5c6872) : Color(hex: 0x2f4a61)
-        let belly = Color(hex: 0xe9dfcf)
-        let beak = dull ? Color(hex: 0xb8a07a) : Color(hex: 0xe8a33d)
+        let body = dull ? Color(hex: 0x6f7c78) : Color(hex: 0x2f7d5b)
+        let wing = dull ? Color(hex: 0x5c6862) : Color(hex: 0x245f47)
+        let belly = Color(hex: 0xeceee4)
+        let beak = dull ? Color(hex: 0x4a4a4a) : Color(hex: 0x1f1f1f)
+        let throat = dull ? Color(hex: 0x8a6f78) : Color(hex: 0xc2185b)
 
         let breathe = 1 + 0.018 * sin(t * (mood == .asleep ? 1.0 : 1.7))
         let blinking = (t.truncatingRemainder(dividingBy: 5.5)) > 5.32
@@ -265,20 +279,18 @@ struct Owl: View {
                     .rotationEffect(.degrees(flap), anchor: .top).offset(x: -21, y: 5)
                 Ellipse().fill(wing).frame(width: 12, height: 27)
                     .rotationEffect(.degrees(-flap), anchor: .top).offset(x: 21, y: 5)
-                // Ear tufts
-                Triangle().fill(body).frame(width: 12, height: 13).rotationEffect(.degrees(-18)).offset(x: -15, y: -25)
-                Triangle().fill(body).frame(width: 12, height: 13).rotationEffect(.degrees(18)).offset(x: 15, y: -25)
                 // Body and belly
                 Ellipse().fill(body).frame(width: 44, height: 52)
                 Ellipse().fill(belly).frame(width: 27, height: 26).offset(y: 10)
-                Chevrons().stroke(Color(hex: 0xc9b99f), style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
-                    .frame(width: 10, height: 8).offset(y: 12)
+                // Gorget: the red throat patch
+                Ellipse().fill(throat).frame(width: 20, height: 9).offset(y: 0)
                 // Eyes
                 HStack(spacing: 2) {
                     eye(closed: eyesClosed, half: halfLids, wide: wide, pupil: pupil, body: body)
                     eye(closed: eyesClosed, half: halfLids, wide: wide, pupil: pupil, body: body)
                 }.offset(y: -7)
-                Triangle().fill(beak).frame(width: 6, height: 5).rotationEffect(.degrees(180)).offset(y: 2)
+                // Long, thin bill
+                Capsule().fill(beak).frame(width: 2.6, height: 18).offset(y: 6)
             }
             .scaleEffect(x: 1 / sqrt(stretch) * (2 - breathe), y: stretch * breathe, anchor: .bottom)
             .rotationEffect(.degrees(tilt), anchor: .bottom)
@@ -330,7 +342,7 @@ struct Owl: View {
 
 // Photo poses ship inside each pet's app (Contents/Resources/poses), cut out of their
 // backgrounds by tools/ari-pet/cutout.swift. When they're there, the pet is the photo of
-// the pose that fits, with live motion on top; otherwise it's drawn (the owl, the dog).
+// the pose that fits, with live motion on top; otherwise it's drawn (the hummingbird, the dog).
 let photoPoses: [String: NSImage] = {
     guard let folder = Bundle.main.resourceURL?.appendingPathComponent("poses"),
           let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return [:] }
@@ -809,8 +821,8 @@ struct PetView: View {
             }
             if photoPoses["sit"] != nil {
                 PhotoPet(model: model)
-            } else if model.character == .owl {
-                Owl(model: model)
+            } else if model.character == .hummingbird {
+                Hummingbird(model: model)
             } else {
                 Retriever(model: model)
             }
@@ -840,17 +852,17 @@ final class DragLayer: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    // Only the owl itself catches the mouse; the rest of the window is see-through to clicks.
+    // Only the bird itself catches the mouse; the rest of the window is see-through to clicks.
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
-        let owlBox = NSRect(x: bounds.midX - petBox.width / 2, y: 0, width: petBox.width, height: petBox.height)
-        return owlBox.contains(local) ? self : nil
+        let birdBox = NSRect(x: bounds.midX - petBox.width / 2, y: 0, width: petBox.width, height: petBox.height)
+        return birdBox.contains(local) ? self : nil
     }
 
     override func updateTrackingAreas() {
         trackingAreas.forEach(removeTrackingArea)
-        let owlBox = NSRect(x: bounds.midX - petBox.width / 2, y: 0, width: petBox.width, height: petBox.height)
-        addTrackingArea(NSTrackingArea(rect: owlBox, options: [.mouseEnteredAndExited, .activeAlways], owner: self))
+        let birdBox = NSRect(x: bounds.midX - petBox.width / 2, y: 0, width: petBox.width, height: petBox.height)
+        addTrackingArea(NSTrackingArea(rect: birdBox, options: [.mouseEnteredAndExited, .activeAlways], owner: self))
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -914,18 +926,18 @@ final class DragLayer: NSView {
 
 // Which pet this is comes from its app bundle, or `--character claude` when run bare.
 let character: Character = (Bundle.main.bundleIdentifier ?? "").contains("claude") || CommandLine.arguments.contains("claude")
-    ? .retriever : .owl
-let appURL = character == .owl
+    ? .retriever : .hummingbird
+let appURL = character == .hummingbird
     ? URL(fileURLWithPath: NSHomeDirectory() + "/Applications/ARI Hub.app")
     : URL(fileURLWithPath: "/Applications/Claude.app")
-let appName = character == .owl ? "ARI Hub" : "Claude"
+let appName = character == .hummingbird ? "ARI Hub" : "Claude"
 let petBox: CGSize = {
     guard photoPoses["sit"] != nil else { return CGSize(width: 84, height: 92) }
     let widest = photoPoses.values.map { $0.size.width }.max() ?? 0
     let tallest = photoPoses.values.map { $0.size.height }.max() ?? 0
     return CGSize(width: max(110, widest * photoScale), height: max(104, tallest * photoScale))
 }()
-let petName = character == .owl ? "ARI Pet" : "Claude Pet"
+let petName = character == .hummingbird ? "ARI Pet" : "Claude Pet"
 
 // `ARI Pet --snapshot DIR` draws every mood and drag pose to PNGs, for checking the art.
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--snapshot" {
@@ -937,7 +949,7 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--snapshot" {
         ("drag-down", .idle, .down, nil), ("bubble", .idle, .none, "Set. You'll get \"Say thank you to Claude.\" on your GET DONE list at 1:07 PM."),
     ]
     MainActor.assumeIsolated {
-        for who in [Character.owl, .retriever] {
+        for who in [Character.hummingbird, .retriever] {
         for (name, mood, drag, bubble) in poses {
             let model = PetModel(character: who)
             model.mood = mood
@@ -947,7 +959,7 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--snapshot" {
             renderer.scale = 2
             if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
                let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-                try? png.write(to: directory.appendingPathComponent("\(who == .owl ? "owl" : "dog")-\(name).png"))
+                try? png.write(to: directory.appendingPathComponent("\(who == .hummingbird ? "hummingbird" : "dog")-\(name).png"))
             }
         }
         }

@@ -209,6 +209,15 @@ landing token to fences. It replaces the reconciliation's `retry_eligible` with
 `redispatch_safe` plus the bound `landing_token`, and resets every legacy record
 to not safe. Legacy fences have no terminality and are treated as `unbounded`.
 
+Migration `0007_conductor` adds the conductor's tables on top of the ledger:
+`ari_conductor_tasks` (one row per ledger task the conductor owns: a work key that
+stops the same job being queued twice, the routed agent and rule, branch, worktree
+and status), `ari_conductor_claims` (the files and folders each open task holds),
+`ari_conductor_workers` (whether Claude Code or Codex is on, off or limited, and
+until when) and `ari_conductor_runs` (what every agent run used: duration, tokens,
+API-rate equivalent cost and any limit message). The ledger stays the record of
+each task and attempt. See [The Conductor](execution/conductor.md).
+
 The legacy runtime execution records remain available during compatibility work;
 they are not a second canonical task state.
 
