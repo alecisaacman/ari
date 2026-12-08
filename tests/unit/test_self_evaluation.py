@@ -6,7 +6,14 @@ from pathlib import Path
 from uuid import uuid4
 
 from ari_core.builds import decide_build, list_builds
-from ari_core.self_evaluation import announcement, evidence, propose, unannounced
+from ari_core.self_evaluation import (
+    announcement,
+    audit,
+    decide_waiting,
+    evidence,
+    propose,
+    unannounced,
+)
 from ari_memory import create_engine, create_session_factory
 from ari_memory.tables import BrainUsageRow, SkillInvocationRow
 
@@ -69,3 +76,20 @@ def test_the_audit_flags_a_part_that_went_quiet_even_without_an_error(tmp_path: 
     assert health["iMessage poller"]["ok"] and health["morning review"]["ok"]
     assert not health["night review"]["ok"]  # four days without one, and nothing logged an error
     assert not health["live release"]["ok"]
+
+
+def test_the_waiting_proposal_can_be_answered_from_the_terminal(tmp_path: Path) -> None:
+    with _factory(tmp_path)() as session:
+        assert decide_waiting(session, "approve", now=NOW) == "No proposal is waiting."
+        propose(session, title="Retry the review", why="w", brief="b", now=NOW)
+        assert decide_waiting(session, "approve", now=NOW) == "approve: Retry the review"
+        assert [build.status for build in list_builds(session)] == ["approved"]
+
+
+def test_audit_fails_the_api_key_when_anthropic_rejected_it(tmp_path: Path) -> None:
+    (tmp_path / "imessage").mkdir()
+    today = NOW.astimezone().date().isoformat()
+    (tmp_path / "imessage" / "last-key-notice").write_text(today)
+    with _factory(tmp_path)() as session:
+        checks = {check["part"]: check for check in audit(session, now=NOW, home=tmp_path)}
+    assert checks["API key"]["ok"] is False

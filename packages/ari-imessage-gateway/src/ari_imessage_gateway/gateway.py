@@ -33,17 +33,17 @@ from ari_core.build_story import building_days, run_story, story_repo
 from ari_core.builder import announcement, unannounced
 from ari_core.conversation import Conversation, Respond
 from ari_core.core.pause import get_pause_state
+from ari_core.email_reader import EmailDesk
 from ari_core.get_done_watch import describe as describe_get_done
 from ari_core.get_done_watch import mark_seen, new_from_alec
-from ari_core.email_reader import EmailDesk
 from ari_core.mac import MacDesk
 from ari_core.memory import get_conversation_state, save_conversation_state
 from ari_core.orchestration import RunSignalOrchestrationInput, run_signal_orchestration
 from ari_core.pet_status import build_pet_status, note_credits, write_pet_status
 from ari_core.reminders import due_reminders, mark_sent
-from ari_core.self_review import Write as ReviewWriter
 from ari_core.self_evaluation import announcement as proposal_text
 from ari_core.self_evaluation import unannounced as unannounced_proposals
+from ari_core.self_review import Write as ReviewWriter
 from ari_core.self_review import run_review
 from ari_core.watchdog import RECORDS, Problem, Watchdog, check_records, check_spend
 from ari_memory.tables import AlertRow
@@ -68,6 +68,7 @@ STORY_FROM = (21, 30)
 STORY_UNTIL = (23, 59)
 # How Anthropic says ARI can't spend: no credits left, or Alec's monthly spend limit reached.
 CREDITS_GONE = ("credit balance is too low", "reached your specified api usage limits")
+KEY_GONE = ("rejected ari's api key", "invalid x-api-key", "authentication_error")
 # How long a poll waits for a fresh dump it asked for.
 DUMP_REFRESH_WAIT_SECONDS = 5.0
 # GET DONE is read through the EventKit helper, so ARI looks once a minute, not every poll.
@@ -376,6 +377,10 @@ class ImessageGateway:
                     # The credits notice already tells Alec, once a day.
                     report.detail = text
                     history = self._say_out_of_credits(history, report, local)
+                elif reasons and any(phrase in reasons[0].lower() for phrase in KEY_GONE):
+                    # One plain line a day instead of the raw 401 twice a day.
+                    report.detail = text
+                    history = self._say_key_rejected(history, report, local)
                 else:
                     report.problem(Problem(key=f"review-{kind}-{local.date().isoformat()}", text=text, lasting=False))
                 continue
@@ -402,6 +407,26 @@ class ImessageGateway:
         if not self._send(self.settings.reply_to or "", body, report):
             return history
         return [*history, {"role": "assistant", "content": [{"type": "text", "text": body}]}] if history else history
+
+    def _say_key_rejected(self, history: list[dict[str, Any]], report: PollReport, local: datetime) -> list[dict[str, Any]]:
+        """Tell Alec once a day that Anthropic refuses ARI's API key, and what still works."""
+        if self._told_key_today(local):
+            return history
+        (self.settings.state_dir / "last-key-notice").write_text(local.date().isoformat())
+        body = (
+            "Heads up: Anthropic is rejecting ARI's API key, so reviews and my replies are off until "
+            "ANTHROPIC_API_KEY in ~/ARI/ari.env is replaced with a working key. Builds run on your Claude "
+            "plan and keep going, and a plain “yes”, “hold”, “no” or “ship it” still works."
+        )
+        if not self._send(self.settings.reply_to or "", body, report):
+            return history
+        return [*history, {"role": "assistant", "content": [{"type": "text", "text": body}]}] if history else history
+
+    def _told_key_today(self, local: datetime) -> bool:
+        try:
+            return (self.settings.state_dir / "last-key-notice").read_text().strip() == local.date().isoformat()
+        except OSError:
+            return False
 
     def _in_touch_today(self, now: datetime) -> bool:
         """Alec texted ARI today, or today's morning review went out."""
@@ -519,8 +544,8 @@ class ImessageGateway:
             story = run_story(session, repo=repo, day=local.date(), now=self.now(), write=self.story_writer)
         if story is None:
             text = "Today's build story didn't get written."
-            if self._told_credits_today(local):
-                report.detail = text  # the credits notice already explains it
+            if self._told_credits_today(local) or self._told_key_today(local):
+                report.detail = text  # the credits or key notice already explains it
             else:
                 report.problem(Problem(key=f"story-{local.date().isoformat()}", text=text, lasting=False))
             return history
