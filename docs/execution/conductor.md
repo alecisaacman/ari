@@ -36,6 +36,8 @@ built task.
 | `ARI_CONDUCTOR_LIMIT_HOURS` | `5` |
 | `ARI_CONDUCTOR_RUN_TIMEOUT_SECONDS` | `7200` |
 | `ARI_CONDUCTOR_WORKERS` | `real` (`stub` for stand-ins) |
+| `ARI_CONDUCTOR_SCORE` | `on`: score each built branch ([scorekeeper](scorekeeper.md)) |
+| `ARI_CONDUCTOR_SANDBOX` | `off`; `on` runs Claude with `config/sandbox/claude-worker.json` |
 | `ARI_CLAUDE`, `ARI_CODEX` | `claude`, `codex` on `PATH` |
 
 ## Files
