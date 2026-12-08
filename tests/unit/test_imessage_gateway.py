@@ -1165,3 +1165,102 @@ def test_no_check_in_prompt_when_ari_already_knows_the_day(settings, session_fac
     gateway.poll_once()
 
     assert not any("haven't checked in" in body for _, body in messages.sent)
+
+
+# ----- builds are answered from Alec's words, even when the API key is dead -------------
+
+
+def _waiting_build(session_factory, title: str = "Retry the night review") -> Any:
+    from ari_core.builds import propose_build
+
+    with session_factory() as session:
+        build, _ = propose_build(session, title=title, why="It failed twice.", brief="Retry once.",
+                                 now=datetime.now(tz=UTC), source="ari.self-evaluation")
+    return build
+
+
+def _status(session_factory, build_id) -> str:
+    from ari_memory.tables import BuildProposalRow
+
+    with session_factory() as session:
+        return session.get(BuildProposalRow, build_id).status
+
+
+class DeadKeyBrain(FakeBrain):
+    """The brain when Anthropic refuses ARI's key."""
+
+    def __call__(self, *, text, **_: Any) -> BrainResponse:
+        import anthropic
+        import httpx
+
+        self.texts.append(text)
+        request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+        response = httpx.Response(401, request=request)
+        raise anthropic.AuthenticationError("invalid x-api-key", response=response, body=None)
+
+
+def test_yes_approves_a_waiting_build_without_the_model(settings, session_factory) -> None:
+    build = _waiting_build(session_factory)
+    brain = DeadKeyBrain()
+    messages = FakeMessages()
+    gateway = make_gateway(settings, session_factory, brain=brain, messages=messages)
+    seed(gateway, settings)
+    write_dump(settings, (1, "old"), (2, "Yes"))
+
+    gateway.poll_once()
+
+    assert _status(session_factory, build.id) == "approved"
+    assert messages.sent[-1][1].startswith("Approved: “Retry the night review”")
+    assert brain.texts == []  # the dead key never mattered
+
+
+def test_hold_and_no_decide_a_waiting_build(settings, session_factory) -> None:
+    held, declined = _waiting_build(session_factory, "A"), _waiting_build(session_factory, "B")
+    messages = FakeMessages()
+    gateway = make_gateway(settings, session_factory, messages=messages)
+    seed(gateway, settings)
+    write_dump(settings, (1, "old"), (2, "hold"))
+    gateway.poll_once()
+    assert any("2 builds are waiting" in body for _, body in messages.sent)
+
+    write_dump(settings, (1, "old"), (2, "hold"), (3, "hold 1"), (4, "no 1"))
+    gateway.poll_once()
+    assert _status(session_factory, held.id) == "held"
+    assert _status(session_factory, declined.id) == "declined"
+
+
+def test_yes_to_another_question_still_goes_to_the_brain(settings, session_factory) -> None:
+    from ari_core.conversation import Conversation
+
+    build = _waiting_build(session_factory)
+    brain = FakeBrain()
+    conversation = Conversation(channel="imessage", session_factory=session_factory, action_desk=None, respond=brain)
+    history = [{"role": "assistant", "content": [{"type": "text", "text": "Want me to remind you at 5?"}]}]
+    conversation.take("yes", history)
+    assert brain.texts == ["yes"]
+    assert _status(session_factory, build.id) == "proposed"
+
+
+def test_a_rejected_key_is_one_plain_line_a_day(settings, session_factory) -> None:
+    import anthropic
+    import httpx
+
+    def dead_key(kind, facts):
+        request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+        raise anthropic.AuthenticationError(
+            "Error code: 401 - invalid x-api-key", response=httpx.Response(401, request=request), body=None
+        )
+
+    local = datetime(2026, 12, 7, 8, 30).astimezone()
+    clock = {"now": local}
+    messages = FakeMessages()
+    gateway = make_gateway(settings, session_factory, messages=messages, now=lambda: clock["now"],
+                           review_writer=dead_key)
+    seed(gateway, settings)
+    gateway.poll_once()
+    clock["now"] = local.replace(hour=21, minute=5)
+    gateway.poll_once()
+
+    key_texts = [body for _, body in messages.sent if "rejecting ARI's API key" in body]
+    assert len(key_texts) == 1
+    assert not any("401" in body or "x-api-key" in body for _, body in messages.sent)

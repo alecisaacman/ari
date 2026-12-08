@@ -44,6 +44,15 @@ evidence` prints what ARI knows about itself:
 
 The session reads the code it needs to judge, then runs `propose` with the one build
 that would help me most. Only one proposal waits at a time.
+"yes", "hold", "no" and "ship it" on a waiting build are read from my own words, not by
+the model, so a dead API key or an empty budget can't strand a build. (Until December
+2026 only the model read them: when Anthropic refused the key, my "yes" was lost, the
+proposal sat unanswered, and the nightly evaluation stopped proposing.) From the
+terminal, `python -m ari_core.self_evaluation decide approve|hold|decline` answers the
+waiting proposal.
+
+When Anthropic rejects ARI's API key, ARI texts me one plain line that day instead of
+the raw error with every review, and the audit's "API key" part fails.
 ARI texts it to me once, after quiet hours: "yes" approves it and the next session
 builds it; "hold" leaves it. The morning and night reviews never talk about builds;
 build texts come only from the build system. When I ask ARI for something it can't do, it still offers to add it
