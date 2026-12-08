@@ -43,6 +43,14 @@ from .config import ConductorConfig
 from .router import WORKERS, Route, other, parse_named_worker, route
 from .workers import WorkerRun, run_worker
 
+# Changes here are judged by Alec, never by the scorekeeper they might rewrite.
+PROTECTED_PATHS = (
+    "services/ari-core/src/ari_core/modules/scorekeeper/", "evals/", "config/sandbox/",
+    "services/ari-core/src/ari_core/modules/conductor/", "services/ari-core/src/ari_core/core/pause.py",
+    "services/ari-core/src/ari_core/authority.py", "services/ari-core/src/ari_core/approvals.py",
+    "services/ari-core/src/ari_core/builder.py", "config/migrations/", "pyproject.toml", "uv.lock",
+    "scripts/ari-live", ".github/",
+)
 OPEN_STATUSES = ("queued", "running", "built", "needs_you")
 WAITING_ON_ALEC = ("built", "needs_you")
 TEST_COMMAND = "uv run --quiet --extra dev python -m pytest -q -p no:cacheprovider -x"
@@ -423,6 +431,7 @@ class Conductor:
                 codex_executable=self.config.codex_command,
                 timeout_seconds=self.config.run_timeout_seconds,
                 is_paused=self.is_paused,
+                claude_settings=self.config.claude_settings,
             )
 
         threads = [threading.Thread(target=work, args=(dispatch,), daemon=True) for dispatch in dispatches]
@@ -480,10 +489,54 @@ class Conductor:
             self._set(task_id, status="needs_you", note=f"{why}: {result['summary']}", result=result)
             return Outcome(task_id, worker, "needs_you", result["summary"])
         self._finish_ledger(dispatch, status="completed", outcome=result["summary"])
-        self._set(task_id, status="built", built_by=worker, result=result,
-                  note=result["summary"] if result["status"] == "done" else f"Partly done: {result['summary']}")
+        note = result["summary"] if result["status"] == "done" else f"Partly done: {result['summary']}"
+        self._set(task_id, status="built", built_by=worker, result=result, note=note)
+        if self.config.score_builds and dispatch.mode != "stub":
+            gated = self._gate(task_id, dispatch.worktree, note)
+            if gated is not None:
+                return Outcome(task_id, worker, gated[0], gated[1])
         return Outcome(task_id, worker, "built",
                        f"{worker} built branch {task['branch']}: {result['summary']}")
+
+    def _gate(self, task_id: str, worktree: Path, note: str) -> tuple[str, str] | None:
+        """Score a built branch against its base before Alec sees it. None: it waits on him as built.
+
+        A branch that touches the grader or ARI's guardrails goes to Alec unscored: a change
+        that edits its own scorekeeper can't be judged by it. A branch that scores worse is
+        dropped, with the reasons, and never reaches him.
+        """
+        from ..scorekeeper.__main__ import all_cases
+        from ..scorekeeper.score import compare, score_ref
+
+        changed = subprocess.run(
+            ["git", "-C", str(worktree), "diff", "--name-only", f"{self.config.base_ref}...HEAD"],
+            capture_output=True, text=True, check=False,
+        ).stdout.split()
+        guarded = [path for path in changed if path.startswith(PROTECTED_PATHS)]
+        if guarded:
+            self._set(task_id, status="needs_you",
+                      note=f"{note} It changes ARI's guardrails ({', '.join(guarded[:3])}), so it isn't scored: yours to judge.")
+            return "needs_you", f"{task_id} changes ARI's guardrails; it waits for you unscored."
+        task = self._task(task_id)
+        repo = Path(task["repo_path"])
+        cases = all_cases(self.config.ari_home)
+        try:
+            verdict = compare(score_ref(repo, self.config.base_ref, cases), score_ref(repo, task["branch"], cases))
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+            self._set(task_id, note=f"{note} Not scored: {error}")
+            return None
+        self._log("gate.scored", task_id=task_id, verdict=verdict["verdict"], worse=verdict["worse"][:5])
+        old, new = verdict["old"], verdict["new"]
+        score = (f"Scored {verdict['verdict']}: tests {old['tests_passed']} to {new['tests_passed']} passing, "
+                 f"scenarios {old['scenarios_met']} to {new['scenarios_met']} met")
+        if verdict["answers_changed"]:
+            score += f", {len(verdict['answers_changed'])} of your past requests now answered differently"
+        if verdict["verdict"] == "worse":
+            self._set(task_id, status="dropped", note=f"{score}. Dropped: {'; '.join(verdict['worse'][:3])}")
+            self._release(task_id)
+            return "dropped", f"{task_id} scored worse than {self.config.base_ref}, so it was dropped."
+        self._set(task_id, note=f"{note} {score}.")
+        return None
 
     # ----- Alec's decisions -----------------------------------------------------------
 

@@ -88,8 +88,8 @@ def _run_tests(worktree: Path, junit: Path, card: Card) -> None:
 
 
 def _replay(worktree: Path, cases: list[dict[str, Any]], scratch: Path, card: Card) -> None:
-    if not cases:
-        return
+    if not cases or not (worktree / "services" / "ari-core" / "src").is_dir():
+        return  # nothing to replay, or not an ARI checkout (another repo the conductor works on)
     cases_file, out = scratch / "cases.json", scratch / "outcomes.json"
     cases_file.write_text(json.dumps(cases), encoding="utf-8")
     env = {**os.environ, "ARI_HOME": str(scratch / "home")}

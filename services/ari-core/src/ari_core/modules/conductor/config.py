@@ -38,6 +38,8 @@ class ConductorConfig:
     claude_command: str
     codex_command: str
     schema_path: Path
+    score_builds: bool = True
+    claude_settings: Path | None = None
 
     @classmethod
     def from_env(cls, environ: dict[str, str] | None = None) -> ConductorConfig:
@@ -62,6 +64,12 @@ class ConductorConfig:
             claude_command=env.get("ARI_CLAUDE") or _user_bin("claude"),
             codex_command=env.get("ARI_CODEX") or _user_bin("codex"),
             schema_path=CONFIG_DIR / "schemas" / "worker_result.json",
+            score_builds=(env.get("ARI_CONDUCTOR_SCORE") or "on").strip().lower() not in {"off", "0", "no"},
+            claude_settings=(
+                CONFIG_DIR / "sandbox" / "claude-worker.json"
+                if (env.get("ARI_CONDUCTOR_SANDBOX") or "off").strip().lower() in {"on", "1", "yes"}
+                else None
+            ),
         )
 
     @property

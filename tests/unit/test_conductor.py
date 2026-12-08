@@ -371,3 +371,53 @@ def test_stub_worker_output_parses_like_the_real_clis(tmp_path, repo) -> None:
                          review=True, schema_path=schema)
         assert run.ok, run.stderr_tail
         assert run.result["status"] == "done" and run.input_tokens and run.output_tokens
+
+
+# ----- the scorekeeper gate --------------------------------------------------------------
+
+
+def _built_task(tmp_path, repo, monkeypatch):
+    (repo / "test_math.py").write_text("def test_adds():\n    assert 1 + 1 == 2\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "a test"], cwd=repo, check=True)
+    conductor = _conductor(tmp_path, repo, monkeypatch)
+    task = conductor.add("Add tests for core/pause.py", paths=["tests/unit"])["task"]
+    conductor.tick()
+    task = conductor.status()["tasks"][0]
+    assert task["status"] == "built"
+    return conductor, task, Path(task["worktree"])
+
+
+def _commit(worktree: Path, path: str, text: str) -> None:
+    target = worktree / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=worktree, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "change"], cwd=worktree, check=True)
+
+
+def test_a_branch_that_breaks_a_test_is_dropped_before_alec_sees_it(tmp_path, repo, monkeypatch) -> None:
+    conductor, task, worktree = _built_task(tmp_path, repo, monkeypatch)
+    _commit(worktree, "test_math.py", "def test_adds():\n    assert 1 + 1 == 3\n")
+
+    gated = conductor._gate(task["task_id"], worktree, "Built.")
+
+    assert gated is not None and gated[0] == "dropped"
+    after = conductor.status()["tasks"][0] if conductor.status()["tasks"] else conductor._task(task["task_id"])
+    assert after["status"] == "dropped" and "test now fails" in after["note"]
+
+
+def test_a_branch_that_scores_the_same_waits_on_alec_with_its_score(tmp_path, repo, monkeypatch) -> None:
+    conductor, task, worktree = _built_task(tmp_path, repo, monkeypatch)
+    assert conductor._gate(task["task_id"], worktree, "Built.") is None
+    assert "Scored same: tests 1 to 1 passing" in conductor._task(task["task_id"])["note"]
+
+
+def test_a_branch_that_edits_the_grader_goes_to_alec_unscored(tmp_path, repo, monkeypatch) -> None:
+    conductor, task, worktree = _built_task(tmp_path, repo, monkeypatch)
+    _commit(worktree, "evals/replay/scenarios.json", "[]\n")
+
+    gated = conductor._gate(task["task_id"], worktree, "Built.")
+
+    assert gated is not None and gated[0] == "needs_you"
+    assert "guardrails" in conductor._task(task["task_id"])["note"]

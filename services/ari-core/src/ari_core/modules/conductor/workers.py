@@ -113,8 +113,12 @@ def claude_command(
     *,
     review: bool,
     schema: dict[str, Any] | None,
+    settings: Path | None = None,
 ) -> list[str]:
     command = [executable, "-p", prompt, "--output-format", "json"]
+    if settings is not None:
+        # The sandbox: no reading ari.env or keys, no network but package installs.
+        command += ["--settings", str(settings)]
     if schema is not None:
         command += ["--json-schema", json.dumps(schema, separators=(",", ":"))]
     if review:
@@ -137,6 +141,7 @@ def codex_command(
             executable, "exec", "--json",
             "--output-schema", str(schema_path),
             "--sandbox", "read-only" if review else "workspace-write",
+            "-c", "sandbox_workspace_write.network_access=false",
             "-C", str(worktree),
             "-o", str(last_message_path),
             "-",
@@ -166,6 +171,7 @@ def run_worker(
     is_paused: PausedCheck | None = None,
     poll_seconds: float = 2.0,
     environ: Mapping[str, str] | None = None,
+    claude_settings: Path | None = None,
 ) -> WorkerRun:
     """Run one agent in its worktree, supervised, and read its result and usage."""
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
@@ -185,7 +191,8 @@ def run_worker(
             if source_root not in existing.split(os.pathsep):
                 env["PYTHONPATH"] = os.pathsep.join(p for p in (source_root, existing) if p)
         elif worker == "claude":
-            command = claude_command(claude_executable, prompt, review=review, schema=schema)
+            command = claude_command(claude_executable, prompt, review=review, schema=schema,
+                                     settings=claude_settings)
         else:
             command = codex_command(
                 codex_executable, worktree=worktree, review=review,
@@ -202,7 +209,8 @@ def run_worker(
             and "--json-schema" in run.stderr_tail and "unknown option" in run.stderr_tail.lower()
         ):
             # An older Claude Code without --json-schema; ask for the JSON in the prompt instead.
-            command = claude_command(claude_executable, prompt, review=review, schema=None)
+            command = claude_command(claude_executable, prompt, review=review, schema=None,
+                                     settings=claude_settings)
             run = _supervise(
                 worker, mode, command, cwd=worktree, env=env, stdin_text=None,
                 timeout_seconds=timeout_seconds, is_paused=is_paused, poll_seconds=poll_seconds,
