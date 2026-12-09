@@ -421,3 +421,14 @@ def test_a_branch_that_edits_the_grader_goes_to_alec_unscored(tmp_path, repo, mo
 
     assert gated is not None and gated[0] == "needs_you"
     assert "guardrails" in conductor._task(task["task_id"])["note"]
+
+
+def test_a_branch_that_edits_a_conftest_goes_to_alec_unscored(tmp_path, repo, monkeypatch) -> None:
+    # A conftest can skip or rewrite tests, so the suite it changes can't grade it.
+    conductor, task, worktree = _built_task(tmp_path, repo, monkeypatch)
+    _commit(worktree, "tests/unit/conftest.py", "collect_ignore = ['test_hard.py']\n")
+
+    gated = conductor._gate(task["task_id"], worktree, "Built.")
+
+    assert gated is not None and gated[0] == "needs_you"
+    assert "conftest.py" in conductor._task(task["task_id"])["note"]

@@ -51,6 +51,8 @@ PROTECTED_PATHS = (
     "services/ari-core/src/ari_core/builder.py", "config/migrations/", "pyproject.toml", "uv.lock",
     "scripts/ari-live", ".github/",
 )
+# Files anywhere in the tree that change how the tests themselves run or what they collect.
+PROTECTED_NAMES = ("conftest.py", "pytest.ini", "tox.ini", "setup.cfg")
 OPEN_STATUSES = ("queued", "running", "built", "needs_you")
 WAITING_ON_ALEC = ("built", "needs_you")
 TEST_COMMAND = "uv run --quiet --extra dev python -m pytest -q -p no:cacheprovider -x"
@@ -512,7 +514,8 @@ class Conductor:
             ["git", "-C", str(worktree), "diff", "--name-only", f"{self.config.base_ref}...HEAD"],
             capture_output=True, text=True, check=False,
         ).stdout.split()
-        guarded = [path for path in changed if path.startswith(PROTECTED_PATHS)]
+        guarded = [path for path in changed
+                   if path.startswith(PROTECTED_PATHS) or path.rsplit("/", 1)[-1] in PROTECTED_NAMES]
         if guarded:
             self._set(task_id, status="needs_you",
                       note=f"{note} It changes ARI's guardrails ({', '.join(guarded[:3])}), so it isn't scored: yours to judge.")

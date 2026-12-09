@@ -18,6 +18,7 @@ None of the first five calls a model.
 
 from __future__ import annotations
 
+import os
 import re
 import threading
 from collections.abc import Callable
@@ -94,6 +95,29 @@ def _last_assistant_text(history: list[dict[str, Any]]) -> str:
             return content
         return " ".join(str(part.get("text") or "") for part in content or [] if isinstance(part, dict))
     return ""
+
+
+# ARI's own texts after which a bare yes, hold or no can only mean a waiting build: the
+# notices that say a plain word on a build still works when the model can't answer.
+BUILD_WORD_NOTICES = ("I can't think right now", "Heads up: Anthropic is rejecting")
+
+
+def _about_a_build(match: re.Match[str], waiting: list[Any], history: list[dict[str, Any]]) -> bool:
+    """Whether Alec's yes, hold, no or ship it is an answer about a waiting build.
+
+    "Ship it" and a numbered word ("hold 2") only make sense for builds. A bare word does
+    only when ARI's last text was about one: it names a waiting build, or it is a notice
+    that a plain word on a build still works, or ARI hasn't said anything yet. Otherwise a
+    "yes" meant for a reminder or a question would approve a build by accident.
+    """
+    if SHIP_RE.match(match.group(0)) or match.group(2) is not None:
+        return True
+    last = _last_assistant_text(history).strip()
+    if not last:
+        return True
+    if any(build.title in last for build in waiting):
+        return True
+    return last.startswith(BUILD_WORD_NOTICES)
 
 
 def save_link_for_later(link: str, note: str | None) -> None:
@@ -312,9 +336,8 @@ class Conversation:
             waiting = list_builds(session, statuses=wanted)
             if not waiting:
                 return None
-            last = _last_assistant_text(history)
-            if last.rstrip().endswith("?") and not any(build.title in last for build in waiting):
-                return None  # ARI's last text asked something else; this "yes" answers that
+            if not _about_a_build(match, waiting, history):
+                return None  # ARI's last text was about something else; this word answers that
             if number is None and len(waiting) > 1:
                 listing = "; ".join(f"{index}) {build.title}" for index, build in enumerate(waiting, start=1))
                 return f"{len(waiting)} builds are waiting: {listing}. Reply \"{word} 1\" or similar."
@@ -325,8 +348,6 @@ class Conversation:
             if self.dry_run:
                 return f"(dry run) Would record \"{word}\" for “{build.title}”."
             if SHIP_RE.match(match.group(0)):
-                import os
-
                 if os.environ.get("ARI_AUTOBUILD") != "1":
                     return "ARI's builder isn't turned on, so I can't ship it. `ari-live connect-builds` turns it on."
                 # Imported here so `python -m ari_core.builder` doesn't load itself twice.

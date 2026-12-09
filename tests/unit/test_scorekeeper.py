@@ -72,3 +72,24 @@ def test_replay_runs_each_version_with_its_own_code(tmp_path: Path) -> None:
     assert card.replay_error is None, card.replay_error
     assert card.replay["stop"]["met"] is True
     json.dumps(card.to_dict())
+
+
+def test_a_deleted_test_swapped_for_a_trivial_one_is_worse() -> None:
+    # The count stays level and nothing is "newly failing", but the test that broke is gone.
+    old = Card(ref="old", commit="old", tests_passed=2, tests_passed_names=["t::real", "t::other"])
+    new = Card(ref="new", commit="new", tests_passed=2, tests_passed_names=["t::other", "t::trivial"])
+    result = compare(old, new)
+    assert result["verdict"] == "worse"
+    assert result["worse"] == ["test that passed is gone (removed, renamed or skipped): t::real"]
+
+
+def test_a_test_that_now_fails_is_reported_once_not_also_as_gone() -> None:
+    old = Card(ref="old", commit="old", tests_passed=1, tests_passed_names=["t::a"])
+    new = Card(ref="new", commit="new", tests_passed=0, tests_failed=["t::a"])
+    assert compare(old, new)["worse"] == ["test now fails: t::a"]
+
+
+def test_added_tests_alone_are_not_worse() -> None:
+    old = Card(ref="old", commit="old", tests_passed=1, tests_passed_names=["t::a"])
+    new = Card(ref="new", commit="new", tests_passed=2, tests_passed_names=["t::a", "t::b"])
+    assert compare(old, new)["verdict"] == "same"

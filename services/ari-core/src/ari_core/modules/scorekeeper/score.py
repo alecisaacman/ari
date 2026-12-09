@@ -7,8 +7,8 @@ A card for a git ref holds two lanes, both free:
   evals/replay/scenarios.json, each sent through that version's conversation code
   with a recorder in place of the model (replay_runner.py).
 
-`compare` calls a change worse when a test that passed now fails, fewer tests pass, a
-scenario the old version met is now missed, or a request that worked now crashes. A
+`compare` calls a change worse when a test that passed now fails or is gone (deleted,
+renamed or skipped), fewer tests pass, a scenario the old version met is now missed, or a request that worked now crashes. A
 worse change never reaches Alec. A real request whose answer changed is listed for him
 to look at, since the change may be the point.
 """
@@ -35,6 +35,7 @@ class Card:
     ref: str
     commit: str
     tests_passed: int = 0
+    tests_passed_names: list[str] = field(default_factory=list)
     tests_failed: list[str] = field(default_factory=list)
     tests_error: str | None = None
     replay: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -85,6 +86,7 @@ def _run_tests(worktree: Path, junit: Path, card: Card) -> None:
             card.tests_failed.append(name)
         elif case.find("skipped") is None:
             card.tests_passed += 1
+            card.tests_passed_names.append(name)
 
 
 def _replay(worktree: Path, cases: list[dict[str, Any]], scratch: Path, card: Card) -> None:
@@ -130,7 +132,11 @@ def compare(old: Card, new: Card) -> dict[str, Any]:
     newly_failing = sorted(set(new.tests_failed) - set(old.tests_failed))
     fixed = sorted(set(old.tests_failed) - set(new.tests_failed))
     worse += [f"test now fails: {name}" for name in newly_failing]
-    if new.tests_passed < old.tests_passed and not newly_failing:
+    # A test that passed and is now gone (deleted, renamed or skipped) counts against the
+    # change: otherwise a branch could delete the test it broke and add a trivial one.
+    gone = sorted(set(old.tests_passed_names) - set(new.tests_passed_names) - set(new.tests_failed))
+    worse += [f"test that passed is gone (removed, renamed or skipped): {name}" for name in gone]
+    if new.tests_passed < old.tests_passed and not newly_failing and not gone:
         worse.append(f"fewer tests pass ({old.tests_passed} before, {new.tests_passed} now): were tests removed or skipped?")
     better += [f"test now passes: {name}" for name in fixed]
     for case_id, before in old.replay.items():

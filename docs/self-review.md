@@ -47,7 +47,11 @@ that would help me most. Only one proposal waits at a time.
 "yes", "hold", "no" and "ship it" on a waiting build are read from my own words, not by
 the model, so a dead API key or an empty budget can't strand a build. (Until December
 2026 only the model read them: when Anthropic refused the key, my "yes" was lost, the
-proposal sat unanswered, and the nightly evaluation stopped proposing.) From the
+proposal sat unanswered, and the nightly evaluation stopped proposing.) A bare word
+decides a build only when ARI's last text was about one (it named the build, or it was
+the dead-key or no-credits notice) or ARI hasn't said anything yet; after anything
+else, "yes" goes to the brain as an answer to that. "Ship it" and a numbered word
+("hold 2") always mean a build. From the
 terminal, `python -m ari_core.self_evaluation decide approve|hold|decline` answers the
 waiting proposal.
 

@@ -7,7 +7,7 @@ worse never reaches Alec.
 
 | Lane | What it runs | Worse when |
 |---|---|---|
-| Tests | The whole suite, in a throwaway worktree of each version | A test that passed now fails, or fewer tests pass (removed or skipped tests) |
+| Tests | The whole suite, in a throwaway worktree of each version | A test that passed now fails, a test that passed is gone (deleted, renamed or skipped), or fewer tests pass |
 | Replay | Alec's real past requests plus `evals/replay/scenarios.json`, sent through each version's own conversation code with a recorder in place of the model | A scenario the old version met is missed, or a request that worked now crashes |
 
 A real request has no fixed right answer, so when a change answers one differently it
@@ -39,5 +39,6 @@ python -m ari_core.modules.scorekeeper score main my-branch [--no-tests]
 Every branch an agent builds is scored against `ARI_CONDUCTOR_BASE` before Alec sees it
 (`ARI_CONDUCTOR_SCORE=off` turns this off). Worse is dropped with its reasons. A branch
 that changes the grader or ARI's guardrails (the scorekeeper, `evals/`, the sandbox,
-the conductor, pause, approvals, the builder, migrations, dependencies) is not scored:
+the conductor, pause, approvals, the builder, migrations, dependencies, or any `conftest.py`,
+`pytest.ini`, `tox.ini` or `setup.cfg`, which change how the tests run) is not scored:
 a change can't be judged by the scorekeeper it rewrites, so it goes to Alec.

@@ -1264,3 +1264,47 @@ def test_a_rejected_key_is_one_plain_line_a_day(settings, session_factory) -> No
     key_texts = [body for _, body in messages.sent if "rejecting ARI's API key" in body]
     assert len(key_texts) == 1
     assert not any("401" in body or "x-api-key" in body for _, body in messages.sent)
+
+
+def _ari_said(text: str) -> list[dict[str, Any]]:
+    return [{"role": "assistant", "content": [{"type": "text", "text": text}]}]
+
+
+def test_a_bare_yes_after_an_unrelated_text_goes_to_the_brain(settings, session_factory) -> None:
+    from ari_core.conversation import Conversation
+
+    build = _waiting_build(session_factory)
+    brain = FakeBrain()
+    conversation = Conversation(channel="imessage", session_factory=session_factory, action_desk=None, respond=brain)
+    for word in ("yes", "later", "no"):
+        conversation.take(word, _ari_said("Reminder set for 5 PM."))
+    assert brain.texts == ["yes", "later", "no"]
+    assert _status(session_factory, build.id) == "proposed"
+
+
+def test_a_bare_yes_after_ari_names_the_build_approves_it(settings, session_factory) -> None:
+    from ari_core.conversation import Conversation
+    from ari_core.self_evaluation import announcement
+    from ari_memory.tables import BuildProposalRow
+
+    build = _waiting_build(session_factory)
+    with session_factory() as session:
+        said = announcement(session.get(BuildProposalRow, build.id))
+    brain = FakeBrain()
+    conversation = Conversation(channel="imessage", session_factory=session_factory, action_desk=None, respond=brain)
+    conversation.take("yes", _ari_said(said))
+    assert brain.texts == []
+    assert _status(session_factory, build.id) == "approved"
+
+
+def test_a_numbered_word_or_a_key_notice_still_decides_a_build(settings, session_factory) -> None:
+    from ari_core.conversation import KEY_REJECTED, Conversation
+
+    held, approved = _waiting_build(session_factory, "A"), _waiting_build(session_factory, "B")
+    brain = FakeBrain()
+    conversation = Conversation(channel="imessage", session_factory=session_factory, action_desk=None, respond=brain)
+    conversation.take("hold 1", _ari_said("Reminder set for 5 PM."))
+    conversation.take("yes", _ari_said(KEY_REJECTED))
+    assert brain.texts == []
+    assert _status(session_factory, held.id) == "held"
+    assert _status(session_factory, approved.id) == "approved"
