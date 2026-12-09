@@ -1,5 +1,7 @@
 # Current Architecture
 
+Updated for v1.0 (December 2026).
+
 ## Core Rule
 - ARI is the brain
 - ACE is the interface / hub
@@ -36,11 +38,24 @@
 - ARI-owned read-only overview model exposed through CLI and API inspection
 - first ACE read-only dashboard shell in `services/ari-hub`, backed by the
   ARI-owned overview model when available
+- the conversation brain (`brain.py`) behind every surface, with model routing,
+  costing, a monthly budget, and plain requests answered without a model
+  (`local_intents`)
+- the iMessage surface (`packages/ari-imessage-gateway`), with catch-up after sleep
+  and honest late-reply notices
+- timed reminders, the signal engine, morning and night reviews, and the watchdog
+- Apple Reminders (GET DONE), Calendar, Gmail (read only), and Mac control
+- the supervised build loop: nightly self-evaluation and audit, one waiting
+  proposal, approval from my words, a Claude session that builds on its own branch,
+  ARI-run tests, the build log, and "ship it" to release
+- the content library and the "Day N of building ARI" build story
+- live releases installed from tested commits (`scripts/ari-live`)
 
 ## Still evolving
 - provider-capability routing and automatic worker failover
-- autonomous coding loop
-- outbound notifications
+- routing builds between Claude Code and Codex CLI
+- a fully autonomous coding loop (v1.0 ships it supervised: ARI proposes and
+  tests, I approve and ship)
 - interface control
 - universal shell helper
 - Inspection Cabinet

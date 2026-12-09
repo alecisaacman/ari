@@ -1,79 +1,71 @@
 # Roadmap
 
-## Current Focus
+Updated for v1.0 (December 2026).
 
-Stabilize the local-first execution spine.
+## Where ARI is
 
-This includes:
+v1.0 is a supervised self-improvement loop on top of a working personal system: ARI
+runs live on iMessage, keeps my lists and memory, reviews my day, notices what needs
+attention, and each night proposes the one build that would help most. I approve, a
+Claude session builds, ARI tests, and nothing goes live until I say "ship it".
 
-- canonical state
-- persistence
-- explainable orchestration
-- hub visibility
-- approval boundaries
-- mobile surfaces
+## Current focus: the hub
 
-## Near-Term Goals
+The hub is where ARI is seen and steered. It matters more than any new surface.
 
-### 1. Stabilize Career Command
+- Make Today (now and next) the first place I look each morning.
+- Show every build, from proposal to shipped, with what it changed and whether it got
+  used.
+- Keep the Content page as the one place the build story is made.
 
-- improve scouting workflows
-- improve ranking and evaluation
-- improve pending approval handling
-- improve execution tracking
-- improve reporting and summaries
+## Next
 
-### 2. Expand ACE Surfaces
+### 1. Close the self-improvement loop
 
-- improve hub visibility
-- improve Telegram integration
-- improve mobile awareness flows
-- expose operational state more clearly
+Seven days after a release, the review reads the build log and tool use and says
+whether what shipped got used. Unused builds weigh against similar proposals; used ones
+raise their priority. A feature that couldn't be used (blocked on a setup step) is
+reported as blocked, not unused.
 
-### 3. Strengthen Explainability
+### 2. Agent coordination: the hummingbird as conductor
 
-- improve orchestration visibility
-- improve signal evidence paths
-- improve alert inspection
-- expose execution history cleanly
+ARI routes coding work between Claude Code and Codex CLI, each on its own plan, so the
+two never build the same thing twice. ARI holds the claims, the caps, and the approvals;
+the agents only build. Pause stops every running worker. A proof of concept exists and
+is being tried before it lands here.
 
-### 4. Build Inspection Cabinet
+Later: a shared space where Claude's retriever, the ChatGPT pet, and ARI's hummingbird
+are seen working together.
 
-- durable introspection views
-- orchestration inspection
-- approval history
-- memory inspection
-- state inspection
-- execution replay direction
+### 3. Content from the build
 
-### 5. Improve Operational Tooling
+- The first produced video (Day 23), in my voice.
+- Posting with approval: LinkedIn, then Instagram. ARI never posts on its own.
+- A floating-head narrator, once the base video is right.
 
-- safer orchestration paths
-- stronger validation
-- cleaner repository structure
-- stronger testing
-- reproducible local startup
+### 4. Lower running cost
 
-## Longer-Term Exploration
+- A local model for ARI's brain, on a bigger Mac.
+- Local narration instead of Replicate, where the Mac can hold it.
 
-Potential future directions include:
+### 5. Capture from anywhere
 
-- multi-agent coordination
-- advanced voice interaction
-- broader automation tooling
-- AI-assisted operational consulting
-- construction and finance workflows
-- content and research pipelines
-- persistent ambient computing surfaces
+- Phone-side offline capture to GET DONE.
 
-## Non-Goals Right Now
+## Parked
 
-The current focus is not:
+- **A live screensaver.** `/ambient/status` already gives ARI's state with no model
+  call, so the screensaver itself would cost nothing to run. It's parked because the
+  hub comes first.
+- **Career Command and Telegram.** Kept in the repository for reference, not being
+  developed.
 
-- maximum autonomy
-- uncontrolled agent behavior
-- aggressive cloud scaling
-- consumer-polished UI
-- broad enterprise deployment
+## Non-goals right now
 
-The focus is building a durable and explainable operational core first.
+- Unsupervised autonomy: ARI proposes and builds, but I approve every build and every
+  release.
+- Agents acting outside ARI's records without my approval.
+- Cloud hosting or multi-user deployment.
+- Consumer-polished UI.
+
+The focus is a durable, explainable core that gets better every week and shows how.
