@@ -162,6 +162,9 @@ def _local_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+KEY_REJECTED_REASON = "Anthropic rejected ARI's API key"
+
+
 def write_with_model(kind: str, facts: dict[str, Any]) -> tuple[dict[str, Any], ModelCall | None]:
     client = make_client()
     response = client.messages.create(
@@ -200,6 +203,10 @@ def run_review(
     facts = gather(session, kind=kind, now=current, apple=apple)
     try:
         written, call = write(kind, facts)
+    except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
+        # Said plainly: the raw 401 body means nothing to Alec on his phone.
+        skipped(KEY_REJECTED_REASON)
+        return None
     except anthropic.APIError as error:
         skipped(f"the model didn't answer ({type(error).__name__}: {str(error)[:160]})")
         return None

@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from ari_core.build_log import recent_builds, tool_use
 from ari_core.build_story import latest_lessons
-from ari_core.builds import PROPOSED, list_builds, propose_build
+from ari_core.builds import PROPOSED, decide_build, list_builds, propose_build
 from ari_core.core.env import ari_home
 from ari_core.modules.skills.catalog import list_skill_manifests
 from ari_core.panel import recent_exchange
@@ -122,6 +122,9 @@ def audit(session: Session, *, now: datetime, home: Path | None = None) -> list[
     check("API credits", credits not in (today, yesterday),
           "refused for lack of credits" + (f" on {credits}" if credits else "") if credits in (today, yesterday)
           else "no refusals in the last day")
+    key = marker("imessage/last-key-notice")
+    check("API key", key not in (today, yesterday),
+          f"Anthropic rejected the key on {key}" if key in (today, yesterday) else "no rejections in the last day")
     spend = evidence_spend(session, now=now)
     check("API spend", sum(spend.values()) < float(os.environ.get("ARI_BRAIN_MONTHLY_BUDGET_USD") or 10) * 0.8,
           f"this month ${sum(spend.values()):.2f}: " + ", ".join(f"{k} ${v:.2f}" for k, v in spend.items()))
@@ -170,6 +173,15 @@ def propose(session: Session, *, title: str, why: str, brief: str, now: datetime
     return f"proposed: {build.title}"
 
 
+def decide_waiting(session: Session, decision: str, *, now: datetime) -> str:
+    """Approve, hold or decline the one proposal waiting on Alec, without a model or a text."""
+    waiting = list_builds(session, statuses=(PROPOSED,))
+    if not waiting:
+        return "No proposal is waiting."
+    build = decide_build(session, waiting[0].id, decision, now=now)
+    return f"{decision}: {build.title}" if build else "Couldn't record that."
+
+
 def unannounced(session: Session) -> list[BuildProposalRow]:
     """Proposals from a nightly evaluation that Alec hasn't been told about yet."""
     rows = session.scalars(
@@ -194,12 +206,16 @@ def main(argv: list[str] | None = None) -> int:
     proposal.add_argument("--title", required=True)
     proposal.add_argument("--why", required=True)
     proposal.add_argument("--brief", required=True)
+    decide = commands.add_parser("decide", help="Answer the proposal waiting on Alec from the terminal.")
+    decide.add_argument("decision", choices=["approve", "hold", "decline"])
     args = parser.parse_args(argv)
     load_local_env()
     now = datetime.now(tz=UTC)
     with _session_factory()() as session:
         if args.command == "evidence":
             print(json.dumps(evidence(session, now=now), indent=2, default=str))
+        elif args.command == "decide":
+            print(decide_waiting(session, args.decision, now=now))
         else:
             print(propose(session, title=args.title, why=args.why, brief=args.brief, now=now))
     return 0

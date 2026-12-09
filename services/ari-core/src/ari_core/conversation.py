@@ -8,10 +8,12 @@ decided here, in order:
 3. "ARI spend" and "ARI budget N" report or set the monthly model budget;
 4. a "yes" or "no" with a proposal waiting approves or declines it. That is
    decided from Alec's own words, never by the model;
-5. anything else goes to ARI's brain, unless this month's budget is used up or
+5. "yes", "hold", "no" or "ship it" with a build waiting on Alec decides it the same
+   way, so a dead API key or an empty budget can't strand a build;
+6. anything else goes to ARI's brain, unless this month's budget is used up or
    the request rate looks like a loop.
 
-None of the first four calls a model.
+None of the first five calls a model.
 """
 
 from __future__ import annotations
@@ -29,9 +31,6 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from ari_core.action_desk import ActionDesk, PendingProposal, describe_result
 from ari_core.apple import AppleDesk
-from ari_core.email_reader import EmailDesk
-from ari_core.local_intents import answer as answer_locally
-from ari_core.mac import MacDesk
 from ari_core.brain import BrainResponse, make_tool_dispatcher, respond_to_message, roll_history
 from ari_core.brain_usage import (
     ModelCall,
@@ -40,12 +39,16 @@ from ari_core.brain_usage import (
     requests_since,
     set_monthly_budget_usd,
 )
-from ari_core.core import paths as core_paths
-from ari_core.core.pause import get_pause_state, pause, resume
-from ari_core.memory import get_conversation_state, save_conversation_state
-from ari_core.pet_status import note_credits
 from ari_core.build_story import Write as StoryWriter
 from ari_core.build_story import building_days, run_story, story_repo
+from ari_core.builds import BUILT, PROPOSED, decide_build, list_builds
+from ari_core.core import paths as core_paths
+from ari_core.core.pause import get_pause_state, pause, resume
+from ari_core.email_reader import EmailDesk
+from ari_core.local_intents import answer as answer_locally
+from ari_core.mac import MacDesk
+from ari_core.memory import get_conversation_state, save_conversation_state
+from ari_core.pet_status import note_credits
 from ari_core.self_review import Write as ReviewWriter
 from ari_core.self_review import run_review
 from ari_core.skills import build_mcp_request_args, record_skill_invocation
@@ -63,14 +66,16 @@ BUDGET_RE = re.compile(r"^ari,?\s+budget\s+\$?(\d+(?:\.\d+)?)$")
 REVIEW_RE = re.compile(r"^ari,?\s+(review|morning review|night review)$")
 STORY_RE = re.compile(r"^ari,?\s+(story|build story)$")
 DECLINE_RE = re.compile(r"^(no|n|nope|cancel|decline|don't|dont)(?:\s+(\d+))?$")
+HOLD_RE = re.compile(r"^(hold|later|not now|not yet)(?:\s+(\d+))?$")
+SHIP_RE = re.compile(r"^(ship it|ship)(?:\s+(\d+))?$")
 
 OUT_OF_CREDITS = (
     "I can't think right now: your Anthropic API credits have run out. Top up at "
     "console.anthropic.com, then text me again. Nothing you sent was lost."
 )
 KEY_REJECTED = (
-    "I can't think right now: Anthropic rejected my API key. Check ANTHROPIC_API_KEY in "
-    "~/ARI/ari.env, then text me again."
+    "I can't think right now: Anthropic rejected my API key. Replace ANTHROPIC_API_KEY in "
+    "~/ARI/ari.env, then text me again. A plain “yes”, “hold”, “no” or “ship it” on a build still works."
 )
 
 Respond = Callable[..., BrainResponse]
@@ -78,6 +83,17 @@ Respond = Callable[..., BrainResponse]
 # One turn at a time per process, so a channel's conversation is never written by
 # two turns at once.
 _TURN_LOCK = threading.Lock()
+
+
+def _last_assistant_text(history: list[dict[str, Any]]) -> str:
+    for message in reversed(history):
+        if message.get("role") != "assistant":
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            return content
+        return " ".join(str(part.get("text") or "") for part in content or [] if isinstance(part, dict))
+    return ""
 
 
 def save_link_for_later(link: str, note: str | None) -> None:
@@ -180,6 +196,12 @@ class Conversation:
         if approval and pending:
             return self._said(history, text, self._decide(approval, pending))
 
+        build_word = approval or HOLD_RE.match(command) or SHIP_RE.match(command)
+        if build_word:
+            decided = self._decide_build(build_word, history)
+            if decided is not None:
+                return self._said(history, text, decided)
+
         # Plain everyday requests ARI answers itself, so they never cost a model call.
         local = answer_locally(text, apple=self.apple, mac=self.mac, now=self.now(), dry_run=self.dry_run)
         if local is not None:
@@ -270,6 +292,58 @@ class Conversation:
                 {"role": "assistant", "content": [{"type": "text", "text": reply}]},
             ],
         )
+
+    def _decide_build(self, match: re.Match[str], history: list[dict[str, Any]]) -> str | None:
+        """Alec's yes, hold, no or ship it on a build waiting on him. None when no build waits.
+
+        Decided from his words alone, like the action desk: before this, only the model read
+        these replies, so when Anthropic refused the key his "yes" was lost and the proposal
+        sat unanswered, which also stopped the nightly evaluation from proposing anything new.
+        """
+        word = match.group(1)
+        number = match.group(2)
+        if SHIP_RE.match(match.group(0)):
+            wanted: tuple[str, ...] = (BUILT,)
+        elif HOLD_RE.match(match.group(0)) or DECLINE_RE.match(match.group(0)):
+            wanted = (PROPOSED, BUILT)
+        else:
+            wanted = (PROPOSED,)
+        with self.session_factory() as session:
+            waiting = list_builds(session, statuses=wanted)
+            if not waiting:
+                return None
+            last = _last_assistant_text(history)
+            if last.rstrip().endswith("?") and not any(build.title in last for build in waiting):
+                return None  # ARI's last text asked something else; this "yes" answers that
+            if number is None and len(waiting) > 1:
+                listing = "; ".join(f"{index}) {build.title}" for index, build in enumerate(waiting, start=1))
+                return f"{len(waiting)} builds are waiting: {listing}. Reply \"{word} 1\" or similar."
+            index = int(number) - 1 if number else 0
+            if not 0 <= index < len(waiting):
+                return f"There's no build {number}. {len(waiting)} waiting."
+            build = waiting[index]
+            if self.dry_run:
+                return f"(dry run) Would record \"{word}\" for “{build.title}”."
+            if SHIP_RE.match(match.group(0)):
+                import os
+
+                if os.environ.get("ARI_AUTOBUILD") != "1":
+                    return "ARI's builder isn't turned on, so I can't ship it. `ari-live connect-builds` turns it on."
+                # Imported here so `python -m ari_core.builder` doesn't load itself twice.
+                from ari_core.builder import start_ship
+
+                started = start_ship(session, build.id)
+                if "error" in started:
+                    return str(started["error"])
+                return f"Shipping “{build.title}”: testing it again, then putting it live. I'll text you when it's done."
+            if APPROVE_RE.match(match.group(0)):
+                decide_build(session, build.id, "approve", now=self.now())
+                return f"Approved: “{build.title}”. The next build session builds it."
+            if HOLD_RE.match(match.group(0)):
+                decide_build(session, build.id, "hold", now=self.now())
+                return f"Holding “{build.title}”. It stays on the list."
+            decide_build(session, build.id, "decline", now=self.now())
+            return f"Declined: “{build.title}”."
 
     def _decide(self, match: re.Match[str], pending: list[PendingProposal]) -> str:
         assert self.action_desk is not None

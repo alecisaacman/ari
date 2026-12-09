@@ -1,13 +1,15 @@
 # Desktop Pets
 
 Each service has a pet that lives on top of the desktop, apart from its app: ARI's
-owl and Claude's golden retriever. They are small Mac apps built from one program
+hummingbird and Claude's golden retriever. They are small Mac apps built from one program
 (`tools/ari-pet`), one app bundle per character, floating above other windows on every
-desktop, with no Dock icon. Clicking a pet opens its app: the owl opens the hub, the
+desktop, with no Dock icon. Clicking a pet opens its app: the hummingbird opens the hub, the
 retriever opens Claude.
 
-- **Drag it anywhere.** It leans into a sideways drag, flaps when lifted, and flings its
-  wings out when dragged down. It remembers where you leave it.
+- **It hovers.** The hummingbird floats up and down off the ground and drifts a little,
+  and only settles on a perch when it's asleep or out of credits.
+- **Drag it anywhere.** It swings into a drag, half as far as the retriever does. It
+  remembers where you leave it.
 - **Click it** to open the hub. **Hover** for a one-line status. **Right-click** to open
   the hub, ask what's going on, hide it for an hour, or quit.
 - **Its moods show ARI's state:** idle (breathing, blinking), thinking while ARI handles
@@ -22,6 +24,11 @@ The pet never calls a model or the API. ARI's iMessage poller writes
 reads it every two seconds. `ari-live install` rebuilds the pet into
 `~/Applications/ARI Pet.app` when its source changes; `ari-live setup` starts it at
 login. `ARI Pet --snapshot DIR` draws every pose to PNGs for checking the art.
+
+## ARI's hummingbird
+
+The hummingbird is eight generated photos, cut out at full resolution with the same
+import step as the retriever's (below). It replaced the drawn owl ARI first had.
 
 ## Claude's retriever
 
