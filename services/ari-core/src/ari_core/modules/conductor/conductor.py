@@ -50,6 +50,11 @@ PROTECTED_PATHS = (
     "services/ari-core/src/ari_core/authority.py", "services/ari-core/src/ari_core/approvals.py",
     "services/ari-core/src/ari_core/builder.py", "config/migrations/", "pyproject.toml", "uv.lock",
     "scripts/ari-live", ".github/",
+    # What turns Alec's words into decisions, what stops workers on `ari pause`, and what
+    # caps spend: a branch that loosens them must not be able to score its way past him.
+    "services/ari-core/src/ari_core/conversation.py", "services/ari-core/src/ari_core/action_desk.py",
+    "services/ari-core/src/ari_core/builds.py", "services/ari-core/src/ari_core/brain_usage.py",
+    "services/ari-core/src/ari_core/modules/execution/session.py",
 )
 # Files anywhere in the tree that change how the tests themselves run or what they collect.
 PROTECTED_NAMES = ("conftest.py", "pytest.ini", "tox.ini", "setup.cfg")

@@ -432,3 +432,16 @@ def test_a_branch_that_edits_a_conftest_goes_to_alec_unscored(tmp_path, repo, mo
 
     assert gated is not None and gated[0] == "needs_you"
     assert "conftest.py" in conductor._task(task["task_id"])["note"]
+
+
+@pytest.mark.parametrize("path", [
+    "services/ari-core/src/ari_core/conversation.py",
+    "services/ari-core/src/ari_core/modules/execution/session.py",
+])
+def test_a_branch_that_edits_decisions_or_pause_goes_to_alec_unscored(tmp_path, repo, monkeypatch, path) -> None:
+    conductor, task, worktree = _built_task(tmp_path, repo, monkeypatch)
+    _commit(worktree, path, "# loosened\n")
+
+    gated = conductor._gate(task["task_id"], worktree, "Built.")
+
+    assert gated is not None and gated[0] == "needs_you"

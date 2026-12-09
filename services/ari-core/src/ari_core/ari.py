@@ -7,16 +7,14 @@ from pathlib import Path
 from .brain_cli import (
     handle_api_brain_message,
     handle_api_brain_panel,
+    handle_api_content_edit,
     handle_api_content_list,
+    handle_api_content_review,
     handle_api_content_status,
     handle_api_content_video,
-    handle_api_content_edit,
-    handle_api_content_review,
 )
 from .core.paths import DB_PATH
 from .core.pause import handle_pause, handle_paused, handle_resume
-from .modules.conductor.cli import add_parsers as add_conductor_parsers
-from .modules.conductor.cli import handle as handle_conductor
 from .modules.career.api import (
     handle_career_command_center,
     handle_career_next,
@@ -26,6 +24,8 @@ from .modules.career.api import (
     handle_career_status,
     handle_career_tracker,
 )
+from .modules.conductor.cli import add_parsers as add_conductor_parsers
+from .modules.conductor.cli import handle as handle_conductor
 from .modules.coordination.api import (
     handle_api_coordination_get,
     handle_api_coordination_list,

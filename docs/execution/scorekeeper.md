@@ -39,6 +39,8 @@ python -m ari_core.modules.scorekeeper score main my-branch [--no-tests]
 Every branch an agent builds is scored against `ARI_CONDUCTOR_BASE` before Alec sees it
 (`ARI_CONDUCTOR_SCORE=off` turns this off). Worse is dropped with its reasons. A branch
 that changes the grader or ARI's guardrails (the scorekeeper, `evals/`, the sandbox,
-the conductor, pause, approvals, the builder, migrations, dependencies, or any `conftest.py`,
+the conductor, pause, approvals, the builder, how Alec's words become decisions
+(`conversation.py`, `action_desk.py`, `builds.py`), worker leases, the spend budget,
+migrations, dependencies, or any `conftest.py`,
 `pytest.ini`, `tox.ini` or `setup.cfg`, which change how the tests run) is not scored:
 a change can't be judged by the scorekeeper it rewrites, so it goes to Alec.
