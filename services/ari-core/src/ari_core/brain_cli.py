@@ -59,6 +59,20 @@ def handle_api_brain_message(args, db_path: Path = DB_PATH) -> int:  # type: ign
     return 0
 
 
+def handle_api_growth(args) -> int:  # type: ignore[no-untyped-def]
+    from ari_core.modules.self_documentation.demos import growth_view, read_cast
+
+    if args.cast:
+        cast = read_cast(args.cast[0], args.cast[1])
+        if cast is None:
+            print(json.dumps({"error": "No such recording."}))
+            return 1
+        print(json.dumps({"cast": cast}))
+        return 0
+    print(json.dumps(growth_view()))
+    return 0
+
+
 def handle_api_content_list(args, db_path: Path = DB_PATH) -> int:  # type: ignore[no-untyped-def]
     del args
     print(json.dumps(content_view(db_path=db_path)))
