@@ -1434,3 +1434,14 @@ def test_a_number_from_a_list_that_has_since_changed_is_refused(settings, sessio
     # The shown 1 was A, which is gone: refused rather than moved to B.
     assert "no build 1" in talk.take("no 1", _ari_said(listing)).reply
     assert _status(session_factory, b.id) == "held"
+
+
+@pytest.mark.parametrize("notice", ["CREDITS_NOTICE", "KEY_NOTICE"])
+def test_a_bare_yes_after_the_gateways_daily_notice_decides_the_build(settings, session_factory, notice) -> None:
+    import ari_imessage_gateway.gateway as gateway_module
+
+    build = _waiting_build(session_factory)
+    brain = DeadKeyBrain()
+    _talk(session_factory, brain).take("yes", _ari_said(getattr(gateway_module, notice)))
+    assert brain.texts == []
+    assert _status(session_factory, build.id) == "approved"

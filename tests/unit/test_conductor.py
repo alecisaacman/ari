@@ -10,7 +10,7 @@ import json
 import subprocess
 import threading
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -377,7 +377,10 @@ def test_stub_worker_output_parses_like_the_real_clis(tmp_path, repo) -> None:
 
 
 def _built_task(tmp_path, repo, monkeypatch):
-    (repo / "test_math.py").write_text("def test_adds():\n    assert 1 + 1 == 2\n", encoding="utf-8")
+    (repo / "mathlib.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (repo / "test_math.py").write_text(
+        "from mathlib import add\n\n\ndef test_adds():\n    assert add(1, 1) == 2\n", encoding="utf-8"
+    )
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "a test"], cwd=repo, check=True)
     conductor = _conductor(tmp_path, repo, monkeypatch)
@@ -398,7 +401,7 @@ def _commit(worktree: Path, path: str, text: str) -> None:
 
 def test_a_branch_that_breaks_a_test_is_dropped_before_alec_sees_it(tmp_path, repo, monkeypatch) -> None:
     conductor, task, worktree = _built_task(tmp_path, repo, monkeypatch)
-    _commit(worktree, "test_math.py", "def test_adds():\n    assert 1 + 1 == 3\n")
+    _commit(worktree, "mathlib.py", "def add(a, b):\n    return a - b\n")
 
     gated = conductor._gate(task["task_id"], worktree, "Built.")
 
@@ -423,6 +426,26 @@ def test_a_branch_that_edits_the_grader_goes_to_alec_unscored(tmp_path, repo, mo
     assert "guardrails" in conductor._task(task["task_id"])["note"]
 
 
+def test_a_branch_that_weakens_an_existing_test_goes_to_alec_unscored(tmp_path, repo, monkeypatch) -> None:
+    # Codex's case: break the code, then swap the assertion that catches it for a trivial one.
+    conductor, task, worktree = _built_task(tmp_path, repo, monkeypatch)
+    _commit(worktree, "mathlib.py", "def add(a, b):\n    return a - b\n")
+    _commit(worktree, "test_math.py", "def test_adds():\n    assert True\n")
+
+    gated = conductor._gate(task["task_id"], worktree, "Built.")
+
+    assert gated is not None and gated[0] == "needs_you"
+    assert "test_math.py" in conductor._task(task["task_id"])["note"]
+
+
+def test_a_branch_that_only_adds_tests_is_still_scored(tmp_path, repo, monkeypatch) -> None:
+    conductor, task, worktree = _built_task(tmp_path, repo, monkeypatch)
+    _commit(worktree, "test_more.py", "from mathlib import add\n\n\ndef test_zero():\n    assert add(0, 0) == 0\n")
+
+    assert conductor._gate(task["task_id"], worktree, "Built.") is None
+    assert "Scored same" in conductor._task(task["task_id"])["note"]
+
+
 def test_a_branch_that_edits_a_conftest_goes_to_alec_unscored(tmp_path, repo, monkeypatch) -> None:
     # A conftest can skip or rewrite tests, so the suite it changes can't grade it.
     conductor, task, worktree = _built_task(tmp_path, repo, monkeypatch)
@@ -445,3 +468,76 @@ def test_a_branch_that_edits_decisions_or_pause_goes_to_alec_unscored(tmp_path, 
     gated = conductor._gate(task["task_id"], worktree, "Built.")
 
     assert gated is not None and gated[0] == "needs_you"
+
+
+# ----- Codex review of PR 9 ------------------------------------------------------------
+
+
+def test_a_review_whose_reviewer_hits_its_limit_waits_rather_than_self_review(tmp_path, repo, monkeypatch) -> None:
+    conductor = _conductor(tmp_path, repo, monkeypatch)
+    built = conductor.add("Refresh docs/a.md", paths=["docs/a.md"])["task"]
+    conductor.tick()
+    assert conductor._task(built["task_id"])["built_by"] == "claude"
+    review = conductor.review(built["task_id"])
+    monkeypatch.setenv("ARI_CONDUCTOR_STUB_LIMIT", "codex")
+
+    outcomes = [o for o in conductor.tick() if o.task_id == review["task_id"]]
+
+    assert [o.status for o in outcomes] == ["waiting"]
+    assert all(o.worker != "claude" for o in outcomes)
+    assert conductor._task(review["task_id"])["status"] == "queued"
+    monkeypatch.delenv("ARI_CONDUCTOR_STUB_LIMIT")
+    later = [o for o in conductor.tick(now_override=True) if o.task_id == review["task_id"]]
+    assert all(o.worker != "claude" for o in later)
+
+
+def test_a_run_that_died_with_the_conductor_is_recovered_once_its_lease_expires(tmp_path, repo, monkeypatch) -> None:
+    conductor = _conductor(tmp_path, repo, monkeypatch)
+    start = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+    clock = {"now": start}
+    conductor.clock = lambda: clock["now"]
+    conductor.sessions.clock = lambda: clock["now"]
+    task = conductor.add("Refresh docs/a.md", paths=["docs/a.md"])["task"]
+    dispatches, _ = conductor._plan(mode="stub", now_override=False)  # dispatched, then the process died
+    assert [d.task["task_id"] for d in dispatches] == [task["task_id"]]
+    assert conductor._task(task["task_id"])["status"] == "running"
+
+    conductor.tick()  # the lease is still healthy: nothing is touched
+    assert conductor._task(task["task_id"])["status"] == "running"
+
+    clock["now"] = start + timedelta(seconds=conductor.config.run_timeout_seconds + 601)
+    outcomes = {o.task_id: o for o in conductor.tick()}
+    assert outcomes[task["task_id"]].status == "built"
+
+
+def test_a_worker_that_fails_after_reporting_a_result_is_not_built(tmp_path, repo, monkeypatch) -> None:
+    conductor = _conductor(tmp_path, repo, monkeypatch)
+
+    def failing(worker, **kwargs):
+        run = _fake_runner(worker, **kwargs)
+        run.exit_code = 1
+        return run
+
+    conductor.runner = failing
+    task = conductor.add("Refresh docs/a.md", paths=["docs/a.md"])["task"]
+    outcomes = {o.task_id: o for o in conductor.tick()}
+    assert outcomes[task["task_id"]].status == "failed"
+    after = conductor._task(task["task_id"])
+    assert after["status"] == "failed" and "kept on" in after["note"]
+    log = subprocess.run(["git", "-C", after["worktree"], "log", "--oneline", "main..HEAD"],
+                         capture_output=True, text=True, check=True).stdout
+    assert log.strip()  # the partial work is on the branch
+
+
+def test_status_shows_the_working_agent_while_it_works(tmp_path, repo, monkeypatch) -> None:
+    conductor = _conductor(tmp_path, repo, monkeypatch)
+    seen: list[dict] = []
+
+    def watching(worker, **kwargs):
+        seen.append(json.loads(conductor.config.status_file.read_text()))
+        return _fake_runner(worker, **kwargs)
+
+    conductor.runner = watching
+    task = conductor.add("Refresh docs/a.md", paths=["docs/a.md"])["task"]
+    conductor.tick()
+    assert seen and seen[0]["claude"] == task["task_id"]

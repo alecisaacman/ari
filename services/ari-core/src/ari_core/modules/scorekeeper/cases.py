@@ -65,12 +65,31 @@ def extract(channel: str, messages: list[dict[str, Any]]) -> list[dict[str, Any]
 
 
 def append_new(path: Path, cases: list[dict[str, Any]]) -> int:
+    """Add new cases; returns how many. A known case whose acceptance changed is updated.
+
+    A request harvested before Alec's next message counts as accepted. If that next
+    message turns out to correct it, the stored case is changed to not accepted, so the
+    replay set never keeps a rejected answer as a good one.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    known = {case["id"] for case in load(path)}
+    stored = load(path)
+    known = {case["id"]: case for case in stored}
     new = [case for case in cases if case["id"] not in known]
-    with path.open("a", encoding="utf-8") as handle:
-        for case in new:
-            handle.write(json.dumps(case) + "\n")
+    changed = False
+    for case in cases:
+        before = known.get(case["id"])
+        if before is not None and before.get("accepted") != case["accepted"]:
+            before["accepted"] = case["accepted"]
+            changed = True
+    if changed:
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text("".join(json.dumps(case) + "\n" for case in [*stored, *new]), encoding="utf-8")
+        temporary.chmod(0o600)
+        temporary.replace(path)
+    else:
+        with path.open("a", encoding="utf-8") as handle:
+            for case in new:
+                handle.write(json.dumps(case) + "\n")
     path.chmod(0o600)  # his own words
     return len(new)
 
