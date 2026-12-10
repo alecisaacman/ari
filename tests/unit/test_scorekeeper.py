@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 from ari_core.modules.scorekeeper.cases import append_new, extract, load
@@ -108,7 +110,7 @@ def test_a_run_that_fails_outside_any_test_cannot_be_scored(tmp_path: Path, monk
         "sys.exit(1)\n",
         encoding="utf-8",
     )
-    monkeypatch.setenv("ARI_SCORE_TEST_COMMAND", f"python {script}")
+    monkeypatch.setenv("ARI_SCORE_TEST_COMMAND", f"{shlex.quote(sys.executable)} {shlex.quote(str(script))}")
     card = Card(ref="new", commit="new")
     _run_tests(tmp_path, tmp_path / "junit.xml", card)
     assert card.tests_passed == 1
