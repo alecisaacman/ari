@@ -66,6 +66,8 @@ ORCHESTRATE_EVERY = timedelta(minutes=30)
 # A day's build story goes out at night, after the night review.
 STORY_FROM = (21, 30)
 STORY_UNTIL = (23, 59)
+# ARI's own record is written after the story, so it can count the story's day too.
+RECORD_FROM = (22, 30)
 # How Anthropic says ARI can't spend: no credits left, or Alec's monthly spend limit reached.
 CREDITS_GONE = ("credit balance is too low", "reached your specified api usage limits")
 KEY_GONE = ("rejected ari's api key", "invalid x-api-key", "authentication_error")
@@ -154,8 +156,11 @@ class ImessageGateway:
         mac: MacDesk | None = None,
         mail: EmailDesk | None = None,
         story_writer: StoryWriter | None = None,
+        record_keeper: Callable[[Session, datetime], Any] | None = None,
     ) -> None:
         self.settings = settings
+        # Writes ARI's own daily record (ari_core.self_record); None leaves it off (tests).
+        self.record_keeper = record_keeper
         self.session_factory = session_factory
         self.action_desk = action_desk
         self.messages_app = messages_app or MessagesApp()
@@ -237,6 +242,7 @@ class ImessageGateway:
             history = self._notice_get_done(history, report)
             history = self._announce_builds(history, report)
             history = self._send_story(history, report)
+            self._keep_record(report)
             history = self._watch(history, report)
             self._save(cursor, history)
             self._update_pet(thinking=False)
@@ -557,6 +563,30 @@ class ImessageGateway:
             return history
         report.stories_sent += 1
         return [*history, {"role": "assistant", "content": [{"type": "text", "text": body}]}] if history else history
+
+    def _keep_record(self, report: PollReport) -> None:
+        """Once a night, ARI writes its own record of the day. It sends nothing to Alec."""
+        if self.record_keeper is None or self.dry_run or get_pause_state()["paused"]:
+            return
+        local = self.now().astimezone()
+        if not RECORD_FROM <= (local.hour, local.minute) <= STORY_UNTIL:
+            return
+        marker = self.settings.state_dir / "last-record"
+        try:
+            if marker.read_text().strip() == local.date().isoformat():
+                return
+        except OSError:
+            pass
+        marker.write_text(local.date().isoformat())  # once a night, even if writing fails
+        try:
+            with self.session_factory() as session:
+                self.record_keeper(session, self.now())
+        except Exception as error:  # noqa: BLE001 - a missed record is reported, never fatal
+            report.problem(Problem(
+                key=f"record-{local.date().isoformat()}",
+                text=f"ARI's record for today didn't get written ({type(error).__name__}: {error}).",
+                lasting=False,
+            ))
 
     def _watch(self, history: list[dict[str, Any]], report: PollReport) -> list[dict[str, Any]]:
         """Text Alec what's failing, once, and when it works again. Quiet hours and a pause hold it."""

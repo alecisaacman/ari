@@ -145,7 +145,9 @@ ARI cannot do these steps itself. They grant permissions or hold secrets.
      replies into
    - `ARI_IMESSAGE_SELF_IDENTIFIERS`: every identifier your self-thread appears
      under, comma-separated (phone and Apple ID email)
-   - `ANTHROPIC_API_KEY`, unless you use `ant auth login`
+   - Nothing for the brain: it runs on your Claude plan (sign in once by running
+     `claude` in Terminal). Set `ARI_BRAIN_PROVIDER=api` and `ANTHROPIC_API_KEY`
+     only to put it back on the API. See [local-model.md](local-model.md).
    - `ARI_EXECUTION_ROOT` (optional): a workspace folder for approved actions.
      It must not be the ARI checkout or `~/ARI`. Without it, ARI only answers and
      captures.
@@ -161,8 +163,10 @@ ARI cannot do these steps itself. They grant permissions or hold secrets.
 To preview without sending or saving anything, run `ari-imessage poll --dry-run`.
 It does call the model.
 
-If Anthropic credits run out or the API key is rejected, ARI answers each message
-with a plain explanation, written by its code with no model call, and does not
+If Claude on your plan doesn't answer (not signed in, a usage limit, a timeout),
+ARI's local model answers simple texts and labels the reply as offline; if that is
+down too, ARI says which failed. On the API provider, if Anthropic credits run out
+or the API key is rejected, ARI answers each message with a plain explanation, written by its code with no model call, and does not
 retry. A reply more than three minutes late is preceded by a notice of when the
 message was sent and when ARI was last running, and of what ARI is catching up
 on: how many messages it is answering in order and how many reminders came due

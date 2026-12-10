@@ -45,7 +45,12 @@ are seen working together.
 
 ### 4. Lower running cost
 
-- A local model for ARI's brain, on a bigger Mac.
+- Done: texting ARI runs on my Claude plan, with a small local model as the offline
+  backup and the writer of ARI's own daily record ([local-model.md](local-model.md)).
+- Next: the nightly review, build story, script review and company research move off
+  the API key onto the plan.
+- Later: fine-tune the local model on ARI's own graded data; a local model for the whole
+  brain needs a bigger Mac.
 - Local narration instead of Replicate, where the Mac can hold it.
 
 ### 5. Capture from anywhere

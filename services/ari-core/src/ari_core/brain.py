@@ -35,7 +35,7 @@ from ari_core.email_reader import EmailDesk, EmailError
 from ari_core.modules.self_documentation.library import build_day_id, list_content_items
 from ari_core.content_production import move as move_content
 from ari_core.mac import MacDesk, MacError
-from ari_core.brain_usage import ModelCall
+from ari_core.brain_usage import PROVIDERS, ModelCall, brain_provider
 from ari_core.builds import decide_build, list_builds, propose_build
 from ari_core.core import paths as core_paths
 from ari_core.history import get_latest_run_details
@@ -88,6 +88,14 @@ REQUEST_TIMEOUT_SECONDS = 90.0
 def make_client() -> anthropic.Anthropic:
     return anthropic.Anthropic(timeout=REQUEST_TIMEOUT_SECONDS, max_retries=2)
 REFUSAL_REPLY = "I can't help with that one."
+# Where the brain runs (brain_usage.brain_provider): Alec's Claude plan, or the API key.
+# Usage rows for requests that cost no API money (cost_usd is 0 at zero tokens).
+PLAN_USAGE_MODEL = "plan"
+LOCAL_USAGE_MODEL = "local"
+BRAIN_DOWN_REPLY = (
+    "I couldn't answer that. Claude on your plan didn't respond ({plan}), "
+    "and the local model is down too ({local}). I'll be back once either is."
+)
 # A persisted conversation stays append-only until it passes this many messages.
 MAX_HISTORY_MESSAGES = 60
 ROLLED_HISTORY_MESSAGES = 20
@@ -1227,8 +1235,100 @@ def respond_to_message(
     record_call: RecordCall | None = None,
     client: Any | None = None,
     now: datetime | None = None,
+    provider: str | None = None,
+    plan: Callable[..., str] | None = None,
+    offline: Callable[[str, list[dict[str, Any]]], str] | None = None,
 ) -> BrainResponse:
-    """Answer one message from Alec, running any tools the model calls.
+    """Answer one message from Alec on the configured provider.
+
+    "plan" (the default) runs the brain on Alec's Claude plan; if the plan can't answer,
+    ARI's local model gives a plain, labelled reply, and if that is down too ARI says
+    which failed. "api" is the Anthropic API path below, used only when ARI_BRAIN_PROVIDER
+    is set to it (or a test passes a client).
+    """
+    chosen = provider or ("api" if client is not None else brain_provider())
+    if chosen == "api":
+        return _respond_via_api(
+            text=text, history=history, dispatch_tool=dispatch_tool, model=model,
+            get_mcp_request_args=get_mcp_request_args, log_invocation=log_invocation,
+            record_call=record_call, client=client, now=now,
+        )
+    return _respond_on_plan(
+        text=text, history=history, dispatch_tool=dispatch_tool,
+        get_mcp_request_args=get_mcp_request_args, log_invocation=log_invocation,
+        record_call=record_call, now=now, plan=plan, offline=offline,
+    )
+
+
+def _respond_on_plan(
+    *,
+    text: str,
+    history: list[dict[str, Any]],
+    dispatch_tool: Callable[[str, dict[str, Any]], dict[str, Any]],
+    get_mcp_request_args: GetMcpRequestArgs,
+    log_invocation: LogInvocation,
+    record_call: RecordCall | None,
+    now: datetime | None,
+    plan: Callable[..., str] | None,
+    offline: Callable[[str, list[dict[str, Any]]], str] | None,
+) -> BrainResponse:
+    from ari_core.brain_plan import PlanUnavailable, respond_via_plan
+    from ari_core.local_model import LocalModelUnavailable, offline_reply
+    from ari_core.self_record import note_event
+
+    sent_at = (now or datetime.now(tz=UTC)).astimezone().strftime("%A %B %-d, %Y, %-I:%M %p %Z")
+    user_turn = {
+        "role": "user",
+        "content": [{"type": "text", "text": text}, {"type": "text", "text": f"(Sent {sent_at}.)"}],
+    }
+    mcp_servers, _ = get_mcp_request_args()
+    deep = bool(DEEP_REQUEST_RE.match(text.strip())) or len(text) > LONG_MESSAGE_CHARS
+
+    def counted(where: str) -> None:
+        # Recorded at no cost, so loop detection still counts requests while API spend
+        # stays the API's alone.
+        if record_call is not None:
+            record_call(ModelCall(model=where, input_tokens=0, output_tokens=0, cache_write_tokens=0,
+                                  cache_read_tokens=0, web_searches=0), deep)
+
+    counted(PLAN_USAGE_MODEL)
+    try:
+        reply_text = (plan or respond_via_plan)(
+            text=f"{text}\n(Sent {sent_at}.)",
+            history=history,
+            dispatch_tool=dispatch_tool,
+            system=SYSTEM_PROMPT,
+            tools=TOOLS,
+            mcp_servers=mcp_servers,
+            log_invocation=log_invocation,
+            deep=deep,
+        )
+        reply = None if reply_text == NO_REPLY_SENTINEL else (reply_text or None)
+    except PlanUnavailable as plan_error:
+        try:
+            counted(LOCAL_USAGE_MODEL)
+            reply = (offline or offline_reply)(text, history)
+            note_event("brain_offline", f"Answered on the local model; the plan failed: {plan_error}")
+        except LocalModelUnavailable as local_error:
+            note_event("brain_down", f"Plan: {plan_error}. Local model: {local_error}")
+            reply = BRAIN_DOWN_REPLY.format(plan=plan_error, local=local_error)
+    assistant = {"role": "assistant", "content": [{"type": "text", "text": reply or NO_REPLY_SENTINEL}]}
+    return BrainResponse(reply=reply, messages=[*history, user_turn, assistant])
+
+
+def _respond_via_api(
+    *,
+    text: str,
+    history: list[dict[str, Any]],
+    dispatch_tool: Callable[[str, dict[str, Any]], dict[str, Any]],
+    model: str | None = None,
+    get_mcp_request_args: GetMcpRequestArgs = _no_mcp_servers,
+    log_invocation: LogInvocation = _no_op_log_invocation,
+    record_call: RecordCall | None = None,
+    client: Any | None = None,
+    now: datetime | None = None,
+) -> BrainResponse:
+    """Answer one message from Alec on the Anthropic API, running any tools the model calls.
 
     The fast model answers first. If it calls use_deeper_model, or Alec asked
     for depth, the whole turn is answered by the deep model instead; the fast

@@ -36,7 +36,7 @@ from ari_state import (
 )
 from sqlalchemy.orm import Session
 
-from ari_core.brain_usage import month_spend, record_model_call
+from ari_core.brain_usage import api_budget_blocks, record_model_call
 from ari_core.company_research import research_company
 from ari_core.skills import PAUSED_FILE, record_skill_invocation
 
@@ -364,7 +364,7 @@ def _trigger_job_application_enrichment(
     invocation rather than raised, so a flaky search never blocks filing
     the open loop itself. Logs through ari_core.skills.record_skill_invocation,
     the same audit path every other skill call goes through."""
-    if month_spend(session).exhausted:
+    if api_budget_blocks(session):
         return  # ARI's monthly budget is spent; research waits like every other model call
     try:
         result = research_company(company)

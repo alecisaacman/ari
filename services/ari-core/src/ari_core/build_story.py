@@ -32,8 +32,10 @@ from typing import Any
 import anthropic
 from sqlalchemy.orm import Session
 
-from ari_core.brain import DEEP_MODEL, make_client
-from ari_core.brain_usage import ModelCall, month_spend, record_model_call
+from ari_core.brain import DEEP_MODEL, brain_provider, make_client
+from ari_core.brain_plan import PlanUnavailable
+from ari_core.brain_plan import complete as plan_complete
+from ari_core.brain_usage import ModelCall, api_budget_blocks, month_spend, record_model_call
 from ari_core.modules.notes.db import search_ari_notes
 from ari_core.modules.self_documentation.library import latest_build_day, store_build_day
 
@@ -153,6 +155,19 @@ def gather(repo: Path, day: date) -> dict[str, Any] | None:
 
 
 def write_with_model(facts: dict[str, Any]) -> tuple[dict[str, Any], ModelCall | None]:
+    """On Alec's plan by default (no API spend, so no ModelCall), or the API."""
+    if brain_provider() == "plan":
+        written = plan_complete(
+            STORY_PROMPT.format(day=facts["day"]),
+            json.dumps(facts, default=str),
+            schema=SEND_STORY_TOOL["input_schema"],
+            effort=STORY_EFFORT,
+        )
+        return dict(written), None
+    return _write_via_api(facts)
+
+
+def _write_via_api(facts: dict[str, Any]) -> tuple[dict[str, Any], ModelCall | None]:
     response = make_client().messages.create(
         model=DEEP_MODEL,
         max_tokens=MAX_STORY_TOKENS,
@@ -181,11 +196,11 @@ def run_story(
     """Gather, write, and keep one day's story. None with no commits that day, or no budget."""
     current = now or datetime.now(tz=UTC)
     facts = gather(repo, day)
-    if facts is None or not facts["commits"] or month_spend(session, now=current).exhausted:
+    if facts is None or not facts["commits"] or api_budget_blocks(session, now=current):
         return None
     try:
         written, call = write(facts)
-    except anthropic.APIError:
+    except (anthropic.APIError, PlanUnavailable):
         return None
     if call is not None:
         record_model_call(session, call, channel=CHANNEL, escalated=True)

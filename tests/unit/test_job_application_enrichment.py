@@ -160,6 +160,7 @@ def test_company_research_is_costed_in_aris_ledger_on_aris_model(monkeypatch: py
             return SimpleNamespace(content=[SimpleNamespace(type="text", text='{"summary": "ok", "findings": []}')],
                                    usage=usage, model=kwargs["model"])
 
+    monkeypatch.setenv("ARI_BRAIN_PROVIDER", "api")  # the API path; the plan path costs nothing
     monkeypatch.setattr(company_research.anthropic, "Anthropic", lambda: SimpleNamespace(messages=FakeMessages()))
     result = company_research.research_company("Stripe")
     assert seen["model"] == "claude-sonnet-5-5" and seen["tools"][0]["type"] == "web_search_20260209"

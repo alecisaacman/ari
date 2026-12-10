@@ -71,7 +71,26 @@ class CompanyResearchResult:
     call: ModelCall | None = None
 
 
-def research_company(company: str, *, model: str = RESEARCH_MODEL) -> CompanyResearchResult:
+def research_company(company: str, *, model: str | None = None) -> CompanyResearchResult:
+    """Run one web-search research pass on a company, on Alec's plan by default.
+
+    Raises on failure; the caller records it as a failed skill invocation."""
+    from ari_core.brain import brain_provider
+
+    if brain_provider() == "plan":
+        from ari_core.brain_plan import complete as plan_complete
+
+        text = plan_complete(
+            RESEARCH_SYSTEM_PROMPT,
+            f"Research {company} for someone considering a job application there.",
+            model=model,
+            web_search=True,
+        )
+        return _parse_research_response(company=company, raw_text=text)
+    return _research_via_api(company, model=model or RESEARCH_MODEL)
+
+
+def _research_via_api(company: str, *, model: str = RESEARCH_MODEL) -> CompanyResearchResult:
     """Run one web-search research pass on a company. Raises on API/network
     failure — the caller decides how to record that as a failed skill
     invocation rather than this function swallowing it silently."""
