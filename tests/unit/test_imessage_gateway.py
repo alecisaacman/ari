@@ -405,7 +405,8 @@ def test_spend_command_reports_this_month_without_calling_a_model(settings, sess
     assert messages.sent[0][1] == "$1.00 of $10.00 this month, over 1 model requests (1 on the deeper model)."
 
 
-def test_exhausted_budget_stops_model_calls_until_alec_raises_it(settings, session_factory) -> None:
+def test_exhausted_budget_stops_model_calls_until_alec_raises_it(settings, session_factory, monkeypatch) -> None:
+    monkeypatch.setenv("ARI_BRAIN_PROVIDER", "api")  # the API budget only gates the API provider
     spend(session_factory, "claude-sonnet-5-5", 1_000_000)  # $10.00
     brain = FakeBrain(reply="Here you go.")
     messages = FakeMessages()
@@ -1445,3 +1446,32 @@ def test_a_bare_yes_after_the_gateways_daily_notice_decides_the_build(settings, 
     _talk(session_factory, brain).take("yes", _ari_said(getattr(gateway_module, notice)))
     assert brain.texts == []
     assert _status(session_factory, build.id) == "approved"
+
+
+def test_aris_own_record_is_kept_once_a_night_and_sends_nothing(settings, session_factory) -> None:
+    kept: list[datetime] = []
+    today = datetime(2026, 12, 10, 21, 0).astimezone()
+    clock = {"now": today}
+    messages = FakeMessages()
+    gateway = make_gateway(settings, session_factory, messages=messages, now=lambda: clock["now"])
+    gateway.record_keeper = lambda session, now: kept.append(now)
+    seed(gateway, settings)
+    gateway.poll_once()
+    assert kept == []  # before 10:30 PM
+    clock["now"] = today.replace(hour=22, minute=40)
+    sent_before = len(messages.sent)
+    gateway.poll_once()
+    gateway.poll_once()
+    assert len(kept) == 1 and len(messages.sent) == sent_before
+
+
+def test_an_exhausted_api_budget_doesnt_stop_the_plan(settings, session_factory, monkeypatch) -> None:
+    monkeypatch.delenv("ARI_BRAIN_PROVIDER", raising=False)
+    spend(session_factory, "claude-sonnet-5-5", 1_000_000)  # $10.00
+    brain = FakeBrain(reply="Here you go.")
+    messages = FakeMessages()
+    gateway = make_gateway(settings, session_factory, brain=brain, messages=messages)
+    seed(gateway, settings)
+    write_dump(settings, (1, "old"), (2, "what's on today?"))
+    gateway.poll_once()
+    assert brain.texts == ["what's on today?"]

@@ -35,6 +35,7 @@ from ari_core.apple import AppleDesk
 from ari_core.brain import BrainResponse, make_tool_dispatcher, respond_to_message, roll_history
 from ari_core.brain_usage import (
     ModelCall,
+    brain_provider,
     month_spend,
     record_model_call,
     requests_since,
@@ -305,7 +306,7 @@ class Conversation:
                 f"I paused myself: {recent_requests} model requests in the last 10 minutes looks like a loop. "
                 "Say \"ARI resume\" when you want me back.",
             )
-        if spend.exhausted:
+        if spend.exhausted and brain_provider() == "api":  # the plan bills no API money
             return self._said(
                 history,
                 text,

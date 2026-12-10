@@ -7,6 +7,9 @@ Twice a day ARI looks at where I am and where it falls short.
 - **Night (21:00):** what I checked off and what moved, what's still open, and how
   tomorrow starts.
 
+Reviews, the build story and script review run on my Claude plan by default, with no API
+key (see [local-model.md](local-model.md)); if the plan can't answer, the review is skipped
+and the watchdog tells me why. The rest of this paragraph applies to `ARI_BRAIN_PROVIDER=api`.
 When Anthropic refuses a review because the API credits are used up, ARI texts me once
 that day, since reviews, stories, and replies that need a model stop until I top them
 up (the nightly self-evaluation and builds run on my Claude plan and keep going), and

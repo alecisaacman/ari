@@ -27,8 +27,10 @@ from typing import Any
 import anthropic
 from sqlalchemy.orm import Session
 
-from ari_core.brain import DEEP_MODEL, make_client
-from ari_core.brain_usage import ModelCall, month_spend, record_model_call
+from ari_core.brain import DEEP_MODEL, brain_provider, make_client
+from ari_core.brain_plan import PlanUnavailable
+from ari_core.brain_plan import complete as plan_complete
+from ari_core.brain_usage import ModelCall, api_budget_blocks, month_spend, record_model_call
 from ari_core.build_story import gather, story_repo
 from ari_core.core.paths import DB_PATH
 from ari_core.modules.self_documentation.library import ContentItem, get_content_item, record_review
@@ -100,6 +102,19 @@ def rule_checks(item: ContentItem) -> list[str]:
 
 
 def write_with_model(facts: dict[str, Any]) -> tuple[dict[str, Any], ModelCall | None]:
+    """On Alec's plan by default (no API spend, so no ModelCall), or the API."""
+    if brain_provider() == "plan":
+        written = plan_complete(
+            REVIEW_PROMPT.format(day=facts["day"]),
+            json.dumps(facts, default=str),
+            schema=SEND_REVIEW_TOOL["input_schema"],
+            effort="low",
+        )
+        return dict(written), None
+    return _write_via_api(facts)
+
+
+def _write_via_api(facts: dict[str, Any]) -> tuple[dict[str, Any], ModelCall | None]:
     response = make_client().messages.create(
         model=DEEP_MODEL,
         max_tokens=MAX_REVIEW_TOKENS,
@@ -133,10 +148,12 @@ def review(
         raise ValueError(f"{item.title} has no script to review.")
     rules = rule_checks(item)
     commits = _commits(item, repo or story_repo())
-    if month_spend(session, now=now or datetime.now(tz=UTC)).exhausted:
+    if api_budget_blocks(session, now=now or datetime.now(tz=UTC)):
         raise ValueError("This month's model budget is used up, so ARI can't review scripts right now.")
     try:
         written, call = write({"day": item.day_number, "commits": commits, "scripts": list(item.scripts)})
+    except PlanUnavailable as error:
+        raise ValueError(f"ARI's editor didn't answer on your Claude plan ({str(error)[:120]}). Try again later.") from error
     except anthropic.APIError as error:
         raise ValueError(f"ARI's editor didn't answer ({type(error).__name__}). Try again in a moment.") from error
     if call is not None:

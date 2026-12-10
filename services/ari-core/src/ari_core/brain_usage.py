@@ -135,6 +135,22 @@ class MonthSpend:
         )
 
 
+PROVIDERS = ("plan", "api")
+
+
+def brain_provider() -> str:
+    """Where ARI's model calls run: Alec's Claude plan (default) or the Anthropic API key."""
+    value = os.environ.get("ARI_BRAIN_PROVIDER", "plan").strip().lower()
+    return value if value in PROVIDERS else "plan"
+
+
+def api_budget_blocks(session: Session, *, now: datetime | None = None) -> bool:
+    """True when the monthly API budget is spent and calls would go to the API.
+
+    On the plan nothing is billed to the API, so the budget never stops a call there."""
+    return brain_provider() == "api" and month_spend(session, now=now).exhausted
+
+
 def month_spend(session: Session, *, now: datetime | None = None) -> MonthSpend:
     """Spend since the start of the current local calendar month."""
     current = now or datetime.now(tz=UTC)
