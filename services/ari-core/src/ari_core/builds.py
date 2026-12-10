@@ -89,6 +89,13 @@ def decide_build(session: Session, build_id: UUID, decision: str, *, now: dateti
     row = session.get(BuildProposalRow, build_id)
     if status is None or row is None:
         return None
+    if status == HELD and row.status == BUILT:
+        # Holding a finished build only defers shipping it: it stays built, so a later
+        # "ship it" still works. Marking it held would strand it, since only a built
+        # build can ship.
+        row.decided_at = now
+        session.commit()
+        return _to_model(row)
     row.status = status
     row.decided_at = now
     session.commit()

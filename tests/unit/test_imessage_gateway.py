@@ -1223,7 +1223,8 @@ def test_hold_and_no_decide_a_waiting_build(settings, session_factory) -> None:
     gateway.poll_once()
     assert any("2 builds are waiting" in body for _, body in messages.sent)
 
-    write_dump(settings, (1, "old"), (2, "hold"), (3, "hold 1"), (4, "no 1"))
+    # Numbers stay put: A is still 1 after it is held, so B is 2.
+    write_dump(settings, (1, "old"), (2, "hold"), (3, "hold 1"), (4, "no 2"))
     gateway.poll_once()
     assert _status(session_factory, held.id) == "held"
     assert _status(session_factory, declined.id) == "declined"
@@ -1304,7 +1305,132 @@ def test_a_numbered_word_or_a_key_notice_still_decides_a_build(settings, session
     brain = FakeBrain()
     conversation = Conversation(channel="imessage", session_factory=session_factory, action_desk=None, respond=brain)
     conversation.take("hold 1", _ari_said("Reminder set for 5 PM."))
-    conversation.take("yes", _ari_said(KEY_REJECTED))
+    conversation.take("yes 2", _ari_said(KEY_REJECTED))
     assert brain.texts == []
     assert _status(session_factory, held.id) == "held"
     assert _status(session_factory, approved.id) == "approved"
+
+
+# ----- Codex review of v1.0: held builds, explicit ship it, and stable numbers -----------
+
+
+def _built(session_factory, title: str) -> Any:
+    from ari_memory.tables import BuildProposalRow
+
+    build = _waiting_build(session_factory, title)
+    with session_factory() as session:
+        row = session.get(BuildProposalRow, build.id)
+        row.status, row.branch = "built", f"ari/build-{title.lower()}"
+        session.commit()
+    return build
+
+
+def _talk(session_factory, brain=None):
+    from ari_core.conversation import Conversation
+
+    return Conversation(channel="imessage", session_factory=session_factory, action_desk=None,
+                        respond=brain or FakeBrain())
+
+
+def test_a_held_proposal_can_still_be_approved_or_declined_without_the_model(settings, session_factory) -> None:
+    approved, declined = _waiting_build(session_factory, "A"), _waiting_build(session_factory, "B")
+    brain = DeadKeyBrain()
+    talk = _talk(session_factory, brain)
+    talk.take("hold 1", _ari_said("Reminder set."))
+    talk.take("hold 2", _ari_said("Reminder set."))
+    talk.take("no 2", _ari_said("Reminder set."))
+    talk.take("yes 1", _ari_said("Reminder set."))
+    assert brain.texts == []
+    assert _status(session_factory, approved.id) == "approved"
+    assert _status(session_factory, declined.id) == "declined"
+
+
+def test_holding_a_built_build_keeps_it_shippable(settings, session_factory, monkeypatch) -> None:
+    import ari_core.builder as builder
+
+    build = _built(session_factory, "B")
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(builder, "_spawn_detached", spawned.append)
+    monkeypatch.setenv("ARI_AUTOBUILD", "1")
+    talk = _talk(session_factory)
+    held = talk.take("hold", _ari_said("I built “B” on branch ari/build-b. Say “ship it” to put it live, or “hold”."))
+    assert "stays built" in held.reply
+    assert _status(session_factory, build.id) == "built"
+    shipped = talk.take("ship it", _ari_said("Reminder set."))
+    assert shipped.reply.startswith("Shipping “B”")
+    assert _status(session_factory, build.id) == "shipping"
+    assert len(spawned) == 1
+
+
+def test_a_build_held_the_old_way_can_still_ship(settings, session_factory, monkeypatch) -> None:
+    import ari_core.builder as builder
+    from ari_memory.tables import BuildProposalRow
+
+    build = _built(session_factory, "B")
+    with session_factory() as session:
+        session.get(BuildProposalRow, build.id).status = "held"  # before holding kept it built
+        session.commit()
+    monkeypatch.setattr(builder, "_spawn_detached", lambda command: None)
+    monkeypatch.setenv("ARI_AUTOBUILD", "1")
+    assert _talk(session_factory).take("ship it", []).reply.startswith("Shipping “B”")
+    assert _status(session_factory, build.id) == "shipping"
+
+
+def test_ship_it_is_not_blocked_by_an_unrelated_question(settings, session_factory, monkeypatch) -> None:
+    import ari_core.builder as builder
+
+    build = _built(session_factory, "B")
+    monkeypatch.setattr(builder, "_spawn_detached", lambda command: None)
+    monkeypatch.setenv("ARI_AUTOBUILD", "1")
+    brain = FakeBrain()
+    turn = _talk(session_factory, brain).take("ship it", _ari_said("New in GET DONE: call the bank. Want me to act on it now?"))
+    assert brain.texts == []
+    assert turn.reply.startswith("Shipping “B”")
+    assert _status(session_factory, build.id) == "shipping"
+
+
+def test_a_number_means_the_build_alec_was_shown(settings, session_factory, monkeypatch) -> None:
+    # Codex's case: proposal A, then built B and C. "hold" lists 1) A 2) B 3) C, so
+    # "ship it 2" must ship B, not C (the 2nd built one).
+    import ari_core.builder as builder
+
+    a = _waiting_build(session_factory, "A")
+    b, c = _built(session_factory, "B"), _built(session_factory, "C")
+    monkeypatch.setattr(builder, "_spawn_detached", lambda command: None)
+    monkeypatch.setenv("ARI_AUTOBUILD", "1")
+    talk = _talk(session_factory)
+    listing = talk.take("hold", []).reply
+    assert "1) A (proposed); 2) B (built); 3) C (built)" in listing
+    assert talk.take("ship it 2", _ari_said(listing)).reply.startswith("Shipping “B”")
+    assert _status(session_factory, b.id) == "shipping"
+    assert _status(session_factory, c.id) == "built"
+    assert _status(session_factory, a.id) == "proposed"
+
+
+def test_a_number_that_doesnt_fit_the_word_is_refused_not_moved(settings, session_factory, monkeypatch) -> None:
+    a = _waiting_build(session_factory, "A")
+    c = _built(session_factory, "C")
+    monkeypatch.setenv("ARI_AUTOBUILD", "1")
+    talk = _talk(session_factory)
+    reply = talk.take("ship it 1", []).reply
+    assert "isn't built yet" in reply
+    assert _status(session_factory, a.id) == "proposed"
+    assert _status(session_factory, c.id) == "built"
+    assert "already built" in talk.take("yes 2", []).reply
+
+
+def test_a_number_from_a_list_that_has_since_changed_is_refused(settings, session_factory) -> None:
+    from ari_core.builds import decide_build
+
+    a, b = _waiting_build(session_factory, "A"), _waiting_build(session_factory, "B")
+    talk = _talk(session_factory)
+    listing = talk.take("no", []).reply
+    assert "1) A (proposed); 2) B (proposed)" in listing
+    with session_factory() as session:
+        decide_build(session, a.id, "decline", now=datetime.now(tz=UTC))
+    # The shown 2 was B; it still is, even though B is now 1st on the list.
+    talk.take("hold 2", _ari_said(listing))
+    assert _status(session_factory, b.id) == "held"
+    # The shown 1 was A, which is gone: refused rather than moved to B.
+    assert "no build 1" in talk.take("no 1", _ari_said(listing)).reply
+    assert _status(session_factory, b.id) == "held"

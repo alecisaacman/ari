@@ -42,7 +42,7 @@ from ari_core.brain_usage import (
 )
 from ari_core.build_story import Write as StoryWriter
 from ari_core.build_story import building_days, run_story, story_repo
-from ari_core.builds import BUILT, PROPOSED, decide_build, list_builds
+from ari_core.builds import BUILT, HELD, PROPOSED, Build, decide_build, list_builds
 from ari_core.core import paths as core_paths
 from ari_core.core.pause import get_pause_state, pause, resume
 from ari_core.email_reader import EmailDesk
@@ -95,6 +95,56 @@ def _last_assistant_text(history: list[dict[str, Any]]) -> str:
             return content
         return " ".join(str(part.get("text") or "") for part in content or [] if isinstance(part, dict))
     return ""
+
+
+# Everything waiting on Alec's word, in one list that every word numbers the same way.
+WAITING_ON_ALEC = (PROPOSED, HELD, BUILT)
+
+
+def _is_built(build: Build) -> bool:
+    """Built and waiting to ship. A build held before holding kept it built has a branch."""
+    return build.status == BUILT or (build.status == HELD and bool(build.branch))
+
+
+def _word_fits(command: str, build: Build) -> bool:
+    """Whether this word can apply to this build: ship a built one, approve an unbuilt one."""
+    if SHIP_RE.match(command):
+        return _is_built(build)
+    if APPROVE_RE.match(command):
+        return not _is_built(build)
+    if HOLD_RE.match(command):
+        return build.status != HELD
+    return True  # no declines anything waiting
+
+
+def _does_not_fit(command: str, build: Build, number: int) -> str:
+    if SHIP_RE.match(command):
+        return f"“{build.title}” isn't built yet, so there's nothing to ship. \"yes {number}\" has it built."
+    if APPROVE_RE.match(command):
+        return f"“{build.title}” is already built. \"ship it {number}\" puts it live."
+    return f"“{build.title}” is already on hold."
+
+
+def _listed(index: int, build: Build) -> str:
+    state = "built" if _is_built(build) else "held" if build.status == HELD else "proposed"
+    return f"{index}) {build.title} ({state})"
+
+
+def _waiting_line(waiting: list[Build]) -> str:
+    return f"{len(waiting)} waiting: " + "; ".join(_listed(i, b) for i, b in enumerate(waiting, start=1)) + "."
+
+
+def _numbered(number: int, waiting: list[Build], last: str) -> Build | None:
+    """The build Alec means by a number: from the list ARI last showed him, else the current list.
+
+    When ARI's last text was a numbered list, the number is read against it by title, so
+    a list that changed since (a build declined or finished) can't shift what N means.
+    """
+    if re.search(r"(^|\s)1\) ", last):
+        shown = [build for build in waiting
+                 if re.search(rf"(^|[\s:;]){number}\) {re.escape(build.title)} \(", last)]
+        return shown[0] if len(shown) == 1 else None
+    return waiting[number - 1] if 1 <= number <= len(waiting) else None
 
 
 # ARI's own texts after which a bare yes, hold or no can only mean a waiting build: the
@@ -323,33 +373,47 @@ class Conversation:
         Decided from his words alone, like the action desk: before this, only the model read
         these replies, so when Anthropic refused the key his "yes" was lost and the proposal
         sat unanswered, which also stopped the nightly evaluation from proposing anything new.
+
+        Every word numbers the same list (everything waiting on Alec, oldest first), and a
+        number is read against the list ARI last showed him when there is one, so "ship it 2"
+        always means the 2 he saw. A number that points at a build the word can't apply to
+        is refused, never moved to another build.
         """
+        command = match.group(0)
         word = match.group(1)
         number = match.group(2)
-        if SHIP_RE.match(match.group(0)):
-            wanted: tuple[str, ...] = (BUILT,)
-        elif HOLD_RE.match(match.group(0)) or DECLINE_RE.match(match.group(0)):
-            wanted = (PROPOSED, BUILT)
-        else:
-            wanted = (PROPOSED,)
         with self.session_factory() as session:
-            waiting = list_builds(session, statuses=wanted)
-            if not waiting:
+            waiting = list_builds(session, statuses=WAITING_ON_ALEC)
+            fits = [build for build in waiting if _word_fits(command, build)]
+            if not fits:
                 return None
             if not _about_a_build(match, waiting, history):
                 return None  # ARI's last text was about something else; this word answers that
-            if number is None and len(waiting) > 1:
-                listing = "; ".join(f"{index}) {build.title}" for index, build in enumerate(waiting, start=1))
-                return f"{len(waiting)} builds are waiting: {listing}. Reply \"{word} 1\" or similar."
-            index = int(number) - 1 if number else 0
-            if not 0 <= index < len(waiting):
-                return f"There's no build {number}. {len(waiting)} waiting."
-            build = waiting[index]
+            if number is None:
+                if len(fits) > 1:
+                    listing = "; ".join(_listed(index, build) for index, build in enumerate(waiting, start=1))
+                    return f"{len(waiting)} builds are waiting: {listing}. Reply \"{word} 1\" or similar."
+                build = fits[0]
+            else:
+                found = _numbered(int(number), waiting, _last_assistant_text(history))
+                if found is None:
+                    return f"There's no build {number} on the list. {_waiting_line(waiting)}"
+                build = found
+                if not _word_fits(command, build):
+                    return _does_not_fit(command, build, int(number))
             if self.dry_run:
                 return f"(dry run) Would record \"{word}\" for “{build.title}”."
-            if SHIP_RE.match(match.group(0)):
+            if SHIP_RE.match(command):
                 if os.environ.get("ARI_AUTOBUILD") != "1":
                     return "ARI's builder isn't turned on, so I can't ship it. `ari-live connect-builds` turns it on."
+                if build.status == HELD:
+                    # Held before holding kept a build built; its branch is still there.
+                    from ari_memory.tables import BuildProposalRow
+
+                    row = session.get(BuildProposalRow, build.id)
+                    if row is not None:
+                        row.status = BUILT
+                        session.commit()
                 # Imported here so `python -m ari_core.builder` doesn't load itself twice.
                 from ari_core.builder import start_ship
 
@@ -357,11 +421,13 @@ class Conversation:
                 if "error" in started:
                     return str(started["error"])
                 return f"Shipping “{build.title}”: testing it again, then putting it live. I'll text you when it's done."
-            if APPROVE_RE.match(match.group(0)):
+            if APPROVE_RE.match(command):
                 decide_build(session, build.id, "approve", now=self.now())
                 return f"Approved: “{build.title}”. The next build session builds it."
-            if HOLD_RE.match(match.group(0)):
+            if HOLD_RE.match(command):
                 decide_build(session, build.id, "hold", now=self.now())
+                if _is_built(build):
+                    return f"Holding “{build.title}”: it stays built. Say “ship it” when you want it live."
                 return f"Holding “{build.title}”. It stays on the list."
             decide_build(session, build.id, "decline", now=self.now())
             return f"Declined: “{build.title}”."

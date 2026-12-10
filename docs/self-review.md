@@ -51,7 +51,12 @@ proposal sat unanswered, and the nightly evaluation stopped proposing.) A bare w
 decides a build only when ARI's last text was about one (it named the build, or it was
 the dead-key or no-credits notice) or ARI hasn't said anything yet; after anything
 else, "yes" goes to the brain as an answer to that. "Ship it" and a numbered word
-("hold 2") always mean a build. From the
+("hold 2") always mean a build. Every word numbers the same list (everything waiting on
+me, oldest first, each marked proposed, held or built), and a number is read against the
+list ARI last showed me, so "ship it 2" is always the 2 I saw; a number that no longer
+matches, or points at a build the word can't apply to, is refused rather than moved.
+Holding a finished build keeps it built, so "ship it" still works later, and a held
+proposal still takes "yes" or "no". From the
 terminal, `python -m ari_core.self_evaluation decide approve|hold|decline` answers the
 waiting proposal.
 
