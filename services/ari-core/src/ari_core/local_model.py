@@ -7,8 +7,9 @@ small break multi-step tool calls. It does two things:
 2. Writes ARI's own record of what ARI did (`ari_core.self_record`), the raw material
    for the self-documentation machine.
 
-It talks to an OpenAI-style server on this machine, such as Apple's mlx-lm
-(`mlx_lm.server --model <model> --host 127.0.0.1 --port 8080`). Only a loopback
+It talks to an OpenAI-style server on this machine: Apple's mlx-lm serving the official
+Qwen 3.5 4B (`Qwen/Qwen3.5-4B`), converted to 4-bit on the Mac. No abliterated or other
+community-modified weights (docs/local-model.md). Only a loopback
 address is accepted, so nothing ARI knows leaves the Mac through this path, and a
 server exposed to the network is never used. Setup is in docs/local-model.md.
 """
