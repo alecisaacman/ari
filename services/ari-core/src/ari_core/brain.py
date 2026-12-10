@@ -90,6 +90,9 @@ def make_client() -> anthropic.Anthropic:
 REFUSAL_REPLY = "I can't help with that one."
 # Where the brain runs: Alec's Claude plan (default), or the Anthropic API key.
 PROVIDERS = ("plan", "api")
+# Usage rows for requests that cost no API money (cost_usd is 0 at zero tokens).
+PLAN_USAGE_MODEL = "plan"
+LOCAL_USAGE_MODEL = "local"
 BRAIN_DOWN_REPLY = (
     "I couldn't answer that. Claude on your plan didn't respond ({plan}), "
     "and the local model is down too ({local}). I'll be back once either is."
@@ -1254,7 +1257,7 @@ def respond_to_message(
     return _respond_on_plan(
         text=text, history=history, dispatch_tool=dispatch_tool,
         get_mcp_request_args=get_mcp_request_args, log_invocation=log_invocation,
-        now=now, plan=plan, offline=offline,
+        record_call=record_call, now=now, plan=plan, offline=offline,
     )
 
 
@@ -1270,6 +1273,7 @@ def _respond_on_plan(
     dispatch_tool: Callable[[str, dict[str, Any]], dict[str, Any]],
     get_mcp_request_args: GetMcpRequestArgs,
     log_invocation: LogInvocation,
+    record_call: RecordCall | None,
     now: datetime | None,
     plan: Callable[..., str] | None,
     offline: Callable[[str, list[dict[str, Any]]], str] | None,
@@ -1285,6 +1289,15 @@ def _respond_on_plan(
     }
     mcp_servers, _ = get_mcp_request_args()
     deep = bool(DEEP_REQUEST_RE.match(text.strip())) or len(text) > LONG_MESSAGE_CHARS
+
+    def counted(where: str) -> None:
+        # Recorded at no cost, so loop detection still counts requests while API spend
+        # stays the API's alone.
+        if record_call is not None:
+            record_call(ModelCall(model=where, input_tokens=0, output_tokens=0, cache_write_tokens=0,
+                                  cache_read_tokens=0, web_searches=0), deep)
+
+    counted(PLAN_USAGE_MODEL)
     try:
         reply_text = (plan or respond_via_plan)(
             text=f"{text}\n(Sent {sent_at}.)",
@@ -1299,6 +1312,7 @@ def _respond_on_plan(
         reply = None if reply_text == NO_REPLY_SENTINEL else (reply_text or None)
     except PlanUnavailable as plan_error:
         try:
+            counted(LOCAL_USAGE_MODEL)
             reply = (offline or offline_reply)(text, history)
             note_event("brain_offline", f"Answered on the local model; the plan failed: {plan_error}")
         except LocalModelUnavailable as local_error:

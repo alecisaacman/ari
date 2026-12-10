@@ -89,7 +89,7 @@ def test_respond_via_plan_runs_the_sdk_and_reads_the_result():
         assert options.permission_mode == "dontAsk"
         assert options.tools == ["WebSearch"]
         assert "mcp__ari__get_open_loops" in options.allowed_tools
-        assert "ANTHROPIC_API_KEY" not in options.env
+        assert options.env["ANTHROPIC_API_KEY"] == "" and options.env["ANTHROPIC_AUTH_TOKEN"] == ""
         yield ResultMessage(is_error=False, result=" Done. ")
 
     reply = brain_plan.respond_via_plan(
@@ -144,6 +144,7 @@ def test_remote_mcp_servers_convert_to_claude_code_format():
         [{"type": "url", "url": "https://x.example/mcp", "name": "notion", "authorization_token": "t"}, {"type": "url"}]
     )
     assert converted == {"notion": {"type": "http", "url": "https://x.example/mcp", "headers": {"Authorization": "Bearer t"}}}
+    assert list(brain_plan.remote_mcp_servers([{"type": "url", "url": "https://y.example", "name": "ari"}])) == ["skill_ari"]
 
 
 def test_offline_note_is_on_local_replies():
@@ -175,7 +176,7 @@ def test_complete_returns_structured_output_with_no_ari_tools():
     options = seen["options"]
     assert options.tools == [] and options.mcp_servers == {}
     assert options.output_format == {"type": "json_schema", "schema": {"type": "object"}}
-    assert "ANTHROPIC_API_KEY" not in options.env
+    assert options.env["ANTHROPIC_API_KEY"] == ""
 
 
 def test_complete_without_the_schema_shape_is_unavailable():
@@ -229,3 +230,51 @@ def test_a_review_the_plan_cant_write_is_skipped_with_the_reason(monkeypatch):
     monkeypatch.setattr(self_review, "gather", lambda session, **kwargs: {})
     assert self_review.run_review(None, kind="morning", write=down, on_skip=reasons.append) is None
     assert "usage limit" in reasons[0]
+
+
+def test_inherited_api_credentials_are_neutralized(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-live")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "tok")
+    env = brain_plan.plan_env()
+    assert env["ANTHROPIC_API_KEY"] == "" and env["ANTHROPIC_AUTH_TOKEN"] == ""
+
+
+def test_a_stalled_session_is_cancelled_at_the_deadline():
+    import asyncio
+    import time
+
+    cancelled: list[bool] = []
+
+    async def stalls(*, prompt: str, options: Any):
+        try:
+            await asyncio.sleep(5)
+            yield None
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    started = time.monotonic()
+    try:
+        brain_plan.complete("s", "p", query=stalls, timeout=0.2)
+    except PlanUnavailable as error:
+        assert "within" in str(error)
+    else:
+        raise AssertionError("expected PlanUnavailable")
+    assert time.monotonic() - started < 2
+    time.sleep(0.1)
+    assert cancelled == [True]
+
+
+def test_plan_and_offline_replies_are_counted_for_loop_detection(monkeypatch, tmp_path):
+    monkeypatch.setattr("ari_core.core.paths.LOGS_DIR", tmp_path)
+    recorded: list[Any] = []
+
+    def plan(**kwargs: Any) -> str:
+        raise PlanUnavailable("down")
+
+    brain.respond_to_message(
+        text="hi", history=[], dispatch_tool=no_tools, provider="plan", plan=plan,
+        offline=lambda text, history: "ok", record_call=lambda call, deep: recorded.append(call),
+    )
+    assert [call.model for call in recorded] == ["plan", "local"]
+    assert all(call.cost_usd == 0 for call in recorded)

@@ -52,3 +52,10 @@ def test_transcript_skips_tools_and_timestamps():
         {"role": "user", "content": [{"type": "tool_result", "content": "secret"}]},
     ]
     assert local_model.render_transcript(history) == "Alec: hi\nARI: Hello."
+
+
+def test_reasoning_without_an_answer_is_unavailable(monkeypatch):
+    monkeypatch.delenv("ARI_LOCAL_MODEL", raising=False)
+    for text in ("<think>reasoning only</think>", "<think>cut off mid thought"):
+        with pytest.raises(LocalModelUnavailable):
+            local_model.complete("s", "p", client=_client(text))

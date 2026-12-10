@@ -75,10 +75,11 @@ def complete(system: str, prompt: str, *, max_tokens: int = 600, client: Any | N
         raise
     except Exception as error:  # connection refused, timeout, a bad answer: all mean "not now"
         raise LocalModelUnavailable(f"the local model didn't answer: {error}") from error
-    text = (response.choices[0].message.content or "").strip() if response.choices else ""
+    raw = (response.choices[0].message.content or "") if response.choices else ""
+    text = _without_reasoning(raw)
     if not text:
-        raise LocalModelUnavailable("the local model answered with nothing")
-    return _without_reasoning(text)
+        raise LocalModelUnavailable("the local model gave no final answer")
+    return text
 
 
 def offline_reply(text: str, history: list[dict[str, Any]], *, complete: Complete | None = None) -> str:
@@ -114,7 +115,10 @@ def message_text(message: dict[str, Any]) -> str:
 
 
 def _without_reasoning(text: str) -> str:
-    # Qwen-style models can put their reasoning in <think> tags before the answer.
+    """The final answer only. Qwen-style models put reasoning in <think> tags first;
+    reasoning that never closed (cut off by the token limit) has no answer at all."""
     if "</think>" in text:
-        text = text.rsplit("</think>", 1)[1]
+        return text.rsplit("</think>", 1)[1].strip()
+    if "<think>" in text:
+        return ""
     return text.strip()

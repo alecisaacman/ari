@@ -32,6 +32,13 @@ HISTORY_MESSAGES = 20
 TIMEOUT_SECONDS = 180.0
 MAX_TURNS = 14
 ONE_SHOT_TIMEOUT_SECONDS = 300.0
+BACKSTOP_SECONDS = 15.0
+# The SDK merges ARI's own environment under options.env, so leaving the API key out
+# isn't enough: it is set empty, which Claude Code treats as no key, and the plan login
+# is used. ARI loads the key from ari.env for the API provider only.
+NO_API_CREDENTIALS = {"ANTHROPIC_API_KEY": "", "ANTHROPIC_AUTH_TOKEN": ""}
+# Alec's registered MCP servers can't take the name of ARI's own tool server.
+REMOTE_PREFIX = "skill_"
 ONE_SHOT_MAX_TURNS = 8
 DEFAULT_MODEL = "sonnet"
 PLAN_ADDENDUM = """
@@ -62,17 +69,34 @@ def respond_via_plan(
     prompt = _prompt(text, history)
     options = _options(system, tools, mcp_servers, dispatch_tool, log_invocation, deep)
     run = query or _sdk_query()
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        # A fresh event loop on its own thread, so this works from sync and async callers.
-        future = pool.submit(asyncio.run, _collect(run, prompt, options))
-        try:
-            return future.result(timeout=timeout)
-        except FutureTimeout as error:
-            raise PlanUnavailable(f"no answer within {int(timeout)} seconds") from error
-        except PlanUnavailable:
-            raise
-        except Exception as error:  # CLI missing, not signed in, process died
-            raise PlanUnavailable(f"{type(error).__name__}: {error}") from error
+    result = _run_with_deadline(run, prompt, options, timeout)
+    return (getattr(result, "result", None) or "").strip()
+
+
+def _run_with_deadline(run: Callable[..., Any], prompt: str, options: Any, timeout: float) -> Any:
+    """The session's ResultMessage, or PlanUnavailable. A stalled session is cancelled.
+
+    The deadline is enforced inside the session's own event loop, so cancelling it
+    closes the SDK's stream and its Claude subprocess; the caller never waits on a
+    stuck worker. The outer wait is only a backstop.
+    """
+
+    async def bounded() -> Any:
+        return await asyncio.wait_for(_collect_result(run, prompt, options), timeout)
+
+    # A fresh event loop on its own thread, so this works from sync and async callers.
+    pool = ThreadPoolExecutor(max_workers=1)
+    future = pool.submit(asyncio.run, bounded())
+    try:
+        return future.result(timeout=timeout + BACKSTOP_SECONDS)
+    except (TimeoutError, FutureTimeout) as error:
+        raise PlanUnavailable(f"no answer within {int(timeout)} seconds") from error
+    except PlanUnavailable:
+        raise
+    except Exception as error:  # CLI missing, not signed in, process died
+        raise PlanUnavailable(f"{type(error).__name__}: {error}") from error
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def complete(
@@ -105,21 +129,12 @@ def complete(
         model=model or os.environ.get("ARI_PLAN_MODEL") or DEFAULT_MODEL,
         effort=effort,
         max_turns=ONE_SHOT_MAX_TURNS if web_search else 3,
-        env=claude_env(),
+        env=plan_env(),
         cli_path=os.environ.get("ARI_CLAUDE") or None,
         output_format={"type": "json_schema", "schema": schema} if schema else None,
     )
     run = query or _sdk_query()
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(asyncio.run, _collect_result(run, prompt, options))
-        try:
-            result = future.result(timeout=timeout)
-        except FutureTimeout as error:
-            raise PlanUnavailable(f"no answer within {int(timeout)} seconds") from error
-        except PlanUnavailable:
-            raise
-        except Exception as error:
-            raise PlanUnavailable(f"{type(error).__name__}: {error}") from error
+    result = _run_with_deadline(run, prompt, options, timeout)
     if schema is None:
         return (getattr(result, "result", None) or "").strip()
     structured = getattr(result, "structured_output", None)
@@ -132,11 +147,6 @@ def _sdk_query() -> Callable[..., Any]:
     from claude_agent_sdk import query
 
     return query
-
-
-async def _collect(run: Callable[..., Any], prompt: str, options: Any) -> str:
-    result = await _collect_result(run, prompt, options)
-    return (getattr(result, "result", None) or "").strip()
 
 
 async def _collect_result(run: Callable[..., Any], prompt: str, options: Any) -> Any:
@@ -186,9 +196,14 @@ def _options(
         model=os.environ.get("ARI_PLAN_MODEL") or DEFAULT_MODEL,
         effort="high" if deep else "medium",
         max_turns=MAX_TURNS,
-        env=claude_env(),
+        env=plan_env(),
         cli_path=os.environ.get("ARI_CLAUDE") or None,
     )
+
+
+def plan_env() -> dict[str, str]:
+    """The plan session's environment: Alec's login, with API credentials neutralized."""
+    return {**claude_env(), **NO_API_CREDENTIALS}
 
 
 def _as_mcp_tool(
@@ -220,5 +235,6 @@ def remote_mcp_servers(servers: list[dict[str, Any]]) -> dict[str, dict[str, Any
         entry: dict[str, Any] = {"type": "http", "url": server["url"]}
         if server.get("authorization_token"):
             entry["headers"] = {"Authorization": f"Bearer {server['authorization_token']}"}
-        converted[server["name"]] = entry
+        name = str(server["name"])
+        converted[name if name != SERVER_NAME else f"{REMOTE_PREFIX}{name}"] = entry
     return converted
