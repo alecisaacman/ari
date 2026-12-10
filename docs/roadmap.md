@@ -39,6 +39,10 @@ are seen working together.
 
 ### 3. Content from the build
 
+- Done: ARI demos its own features. Each new or changed feature runs for real once,
+  recorded and checked, on the hub's Growth page; only a failure texts me
+  ([self-review.md](self-review.md#demos-ari-shows-what-it-can-do)). Next: a demo for
+  each new build the nightly loop ships.
 - The first produced video (Day 23), in my voice.
 - Posting with approval: LinkedIn, then Instagram. ARI never posts on its own.
 - A floating-head narrator, once the base video is right.

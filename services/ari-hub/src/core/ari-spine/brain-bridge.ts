@@ -166,3 +166,43 @@ export function ariErrorMessage(error: unknown, fallback = "ARI didn't answer.")
   }
   return error instanceof Error ? error.message : fallback;
 }
+
+export type DemoStep = { name: string; shown: string; passed: boolean; why: string };
+
+// One run of ARI demoing its own feature: what it showed, whether it held up, and its caption.
+export type DemoRun = {
+  demo_id: string;
+  version: number;
+  title: string;
+  feature: string;
+  ran_at: string;
+  passed: boolean;
+  steps: DemoStep[];
+  caption: string;
+  captioned_by: string;
+  cast_file: string;
+};
+
+export type Growth = { runs: DemoRun[]; passed: number; total: number };
+
+// The Growth page: every demo ARI ran of its own features, newest first.
+export async function getGrowth(): Promise<Growth> {
+  if (isSubprocessBridgeMode()) {
+    return runCanonicalJsonCommand<Growth>(["api", "growth", "--json"]);
+  }
+  return requestAriApi<Growth>("GET", "/growth", { timeoutMs: PANEL_TIMEOUT_MS });
+}
+
+// One demo's recording (asciicast v2), for the replay.
+export async function getGrowthCast(demoId: string, castFile: string): Promise<string> {
+  if (isSubprocessBridgeMode()) {
+    const result = await runCanonicalJsonCommand<{ cast: string }>(["api", "growth", "--cast", demoId, castFile, "--json"]);
+    return result.cast;
+  }
+  const result = await requestAriApi<{ cast: string }>(
+    "GET",
+    `/growth/${encodeURIComponent(demoId)}/${encodeURIComponent(castFile)}`,
+    { timeoutMs: PANEL_TIMEOUT_MS }
+  );
+  return result.cast;
+}
