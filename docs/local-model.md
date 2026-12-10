@@ -51,20 +51,30 @@ Day N story still comes from the main brain and Alec's approval.
 
 ## Setting up the local model
 
-The Mac is an M1 with 8 GB, so the model must be 2B to 4B: Qwen 3.5 4B or Gemma 4 E2B /
-E4B, both Apache 2.0. The runtime is Apple's mlx-lm (MIT). Chosen over Ollama and
-llama.cpp, which both had serious security bugs in 2026 (Ollama CVE-2026-7482; several
-llama-server CVEs still unpatched in June).
+ARI's local model is **Qwen 3.5 4B, from Qwen's own repository (`Qwen/Qwen3.5-4B`)**,
+Apache 2.0, run with Apple's mlx-lm (MIT). Alec chose it on Dec 10, 2026. The Mac is an M1
+with 8 GB, which holds a 4B model at 4-bit. mlx-lm was chosen over Ollama and llama.cpp,
+which both had serious security bugs in 2026 (Ollama CVE-2026-7482; several llama-server
+CVEs still unpatched in June).
 
-Alec runs these himself; ARI installs nothing:
+**No abliterated, uncensored or other community-modified weights in ARI.** They come from
+individual uploaders rather than the original publisher, usually reason worse, and remove
+the refusals that help stop an instruction hidden in an email or web page from becoming an
+action. ARI runs unattended with Alec's messages, calendar and Mac control, so that matters.
+Anything else to try out runs as a separate chat on the Mac, with no tools and no access
+to ARI.
+
+Alec runs these himself; ARI installs nothing. The 4-bit copy is made on the Mac from the
+official safetensors, so no third-party quantization is downloaded:
 
 ```
-uv tool install mlx-lm
-mlx_lm.server --model Qwen/Qwen3.5-4B --host 127.0.0.1 --port 8080
+uv tool install mlx-lm==<pinned version>
+mlx_lm.convert --hf-path Qwen/Qwen3.5-4B -q --mlx-path ~/ARI/models/qwen3.5-4b-4bit
+mlx_lm.server --model ~/ARI/models/qwen3.5-4b-4bit --host 127.0.0.1 --port 8080
 ```
 
 Rules: bind to 127.0.0.1 only (ARI refuses any non-loopback URL), pin the mlx-lm version,
-and take weights only from the official Qwen or Google repositories in safetensors form.
+and take weights only from `Qwen/Qwen3.5-4B` in safetensors form.
 
 Settings: `ARI_LOCAL_MODEL_URL` (default `http://127.0.0.1:8080/v1`), `ARI_LOCAL_MODEL`
 (the model name the server expects; `off` turns the local model off).
@@ -72,6 +82,6 @@ Settings: `ARI_LOCAL_MODEL_URL` (default `http://127.0.0.1:8080/v1`), `ARI_LOCAL
 ## Not verified
 
 - A live plan session from ARI on the Mac, and how much of the plan's usage limit texting uses.
-- The local model on the Mac: its speed, and whether `default_model` is the name the
-  installed mlx-lm server accepts.
+- The local model on the Mac: its speed, whether converting to 4-bit fits in 8 GB, and
+  whether `default_model` is the name the installed mlx-lm server accepts.
 - Tool use history: on the plan, ARI keeps the words of each turn, not its tool calls.
