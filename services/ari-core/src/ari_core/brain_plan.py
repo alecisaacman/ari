@@ -69,11 +69,37 @@ def respond_via_plan(
     prompt = _prompt(text, history)
     options = _options(system, tools, mcp_servers, dispatch_tool, log_invocation, deep)
     run = query or _sdk_query()
-    result = _run_with_deadline(run, prompt, options, timeout)
+    result = _run_with_deadline(run, prompt, options, timeout, on_message=_auditor(log_invocation))
     return (getattr(result, "result", None) or "").strip()
 
 
-def _run_with_deadline(run: Callable[..., Any], prompt: str, options: Any, timeout: float) -> Any:
+def _auditor(log_invocation: Callable[..., None]) -> Callable[[Any], None]:
+    """Logs the tools that don't run through ARI's own handlers: WebSearch and remote MCP.
+
+    ARI's tools are logged by their handlers with their results. These run inside Claude
+    Code, so ARI sees the call and logs what was asked, the same audit row the API path
+    writes for server-side web search and MCP tools."""
+
+    def audit(message: Any) -> None:
+        for block in getattr(message, "content", None) or []:
+            name = getattr(block, "name", None)
+            if not isinstance(name, str) or not hasattr(block, "input"):
+                continue
+            if name in {"WebSearch", "web_search"}:
+                kind, skill = SkillKind.WEB_SEARCH, "web_search"
+            elif name.startswith("mcp__") and not name.startswith(f"mcp__{SERVER_NAME}__"):
+                kind, skill = SkillKind.MCP, name.split("__")[1]
+            else:
+                continue
+            payload = {"input": getattr(block, "input", None)}
+            log_invocation(kind, skill, name, f"{kind.value}:{name}", payload, False)
+
+    return audit
+
+
+def _run_with_deadline(
+    run: Callable[..., Any], prompt: str, options: Any, timeout: float, on_message: Callable[[Any], None] | None = None
+) -> Any:
     """The session's ResultMessage, or PlanUnavailable. A stalled session is cancelled.
 
     The deadline is enforced inside the session's own event loop, so cancelling it
@@ -82,7 +108,7 @@ def _run_with_deadline(run: Callable[..., Any], prompt: str, options: Any, timeo
     """
 
     async def bounded() -> Any:
-        return await asyncio.wait_for(_collect_result(run, prompt, options), timeout)
+        return await asyncio.wait_for(_collect_result(run, prompt, options, on_message), timeout)
 
     # A fresh event loop on its own thread, so this works from sync and async callers.
     pool = ThreadPoolExecutor(max_workers=1)
@@ -149,9 +175,13 @@ def _sdk_query() -> Callable[..., Any]:
     return query
 
 
-async def _collect_result(run: Callable[..., Any], prompt: str, options: Any) -> Any:
+async def _collect_result(
+    run: Callable[..., Any], prompt: str, options: Any, on_message: Callable[[Any], None] | None = None
+) -> Any:
     result = None
     async for message in run(prompt=prompt, options=options):
+        if on_message is not None and type(message).__name__ == "AssistantMessage":
+            on_message(message)
         if type(message).__name__ == "ResultMessage":
             result = message
     if result is None:

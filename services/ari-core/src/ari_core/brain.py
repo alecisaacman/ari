@@ -35,7 +35,7 @@ from ari_core.email_reader import EmailDesk, EmailError
 from ari_core.modules.self_documentation.library import build_day_id, list_content_items
 from ari_core.content_production import move as move_content
 from ari_core.mac import MacDesk, MacError
-from ari_core.brain_usage import ModelCall
+from ari_core.brain_usage import PROVIDERS, ModelCall, brain_provider
 from ari_core.builds import decide_build, list_builds, propose_build
 from ari_core.core import paths as core_paths
 from ari_core.history import get_latest_run_details
@@ -88,8 +88,7 @@ REQUEST_TIMEOUT_SECONDS = 90.0
 def make_client() -> anthropic.Anthropic:
     return anthropic.Anthropic(timeout=REQUEST_TIMEOUT_SECONDS, max_retries=2)
 REFUSAL_REPLY = "I can't help with that one."
-# Where the brain runs: Alec's Claude plan (default), or the Anthropic API key.
-PROVIDERS = ("plan", "api")
+# Where the brain runs (brain_usage.brain_provider): Alec's Claude plan, or the API key.
 # Usage rows for requests that cost no API money (cost_usd is 0 at zero tokens).
 PLAN_USAGE_MODEL = "plan"
 LOCAL_USAGE_MODEL = "local"
@@ -1259,11 +1258,6 @@ def respond_to_message(
         get_mcp_request_args=get_mcp_request_args, log_invocation=log_invocation,
         record_call=record_call, now=now, plan=plan, offline=offline,
     )
-
-
-def brain_provider() -> str:
-    value = os.environ.get("ARI_BRAIN_PROVIDER", "plan").strip().lower()
-    return value if value in PROVIDERS else "plan"
 
 
 def _respond_on_plan(

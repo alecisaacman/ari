@@ -35,7 +35,7 @@ from sqlalchemy.orm import Session
 from ari_core.brain import DEEP_MODEL, brain_provider, make_client
 from ari_core.brain_plan import PlanUnavailable
 from ari_core.brain_plan import complete as plan_complete
-from ari_core.brain_usage import ModelCall, month_spend, record_model_call
+from ari_core.brain_usage import ModelCall, api_budget_blocks, month_spend, record_model_call
 from ari_core.modules.notes.db import search_ari_notes
 from ari_core.modules.self_documentation.library import latest_build_day, store_build_day
 
@@ -196,7 +196,7 @@ def run_story(
     """Gather, write, and keep one day's story. None with no commits that day, or no budget."""
     current = now or datetime.now(tz=UTC)
     facts = gather(repo, day)
-    if facts is None or not facts["commits"] or month_spend(session, now=current).exhausted:
+    if facts is None or not facts["commits"] or api_budget_blocks(session, now=current):
         return None
     try:
         written, call = write(facts)

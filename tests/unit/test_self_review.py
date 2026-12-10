@@ -63,6 +63,7 @@ def test_review_proposes_one_build_and_never_twice(tmp_path) -> None:
 
 
 def test_no_review_when_the_budget_is_used_up(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("ARI_BRAIN_PROVIDER", "api")  # the API budget only gates the API provider
     monkeypatch.setattr(brain_usage, "_budget_file", lambda: tmp_path / "budget.json")
     brain_usage.set_monthly_budget_usd(0)
 

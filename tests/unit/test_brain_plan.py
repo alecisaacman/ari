@@ -278,3 +278,42 @@ def test_plan_and_offline_replies_are_counted_for_loop_detection(monkeypatch, tm
     )
     assert [call.model for call in recorded] == ["plan", "local"]
     assert all(call.cost_usd == 0 for call in recorded)
+
+
+def test_web_search_and_remote_mcp_calls_are_audited():
+    from ari_state import SkillKind
+
+    class AssistantMessage(SimpleNamespace):
+        pass
+
+    class ResultMessage(SimpleNamespace):
+        pass
+
+    async def fake_query(*, prompt: str, options: Any):
+        yield AssistantMessage(content=[
+            SimpleNamespace(name="WebSearch", input={"query": "acme layoffs"}),
+            SimpleNamespace(name="mcp__notion__search", input={"q": "x"}),
+            SimpleNamespace(name="mcp__ari__get_open_loops", input={}),
+            SimpleNamespace(text="thinking aloud"),
+        ])
+        yield ResultMessage(is_error=False, result="Done.")
+
+    logged: list[tuple[Any, ...]] = []
+    brain_plan.respond_via_plan(
+        text="x", history=[], dispatch_tool=no_tools, system="s", tools=[], mcp_servers=[],
+        log_invocation=lambda *args: logged.append(args), deep=False, query=fake_query,
+    )
+    assert [(row[0], row[1], row[2]) for row in logged] == [
+        (SkillKind.WEB_SEARCH, "web_search", "WebSearch"),
+        (SkillKind.MCP, "notion", "mcp__notion__search"),
+    ]
+
+
+def test_the_api_budget_never_blocks_the_plan(monkeypatch):
+    from ari_core import brain_usage
+
+    monkeypatch.setattr(brain_usage, "month_spend", lambda session, now=None: SimpleNamespace(exhausted=True))
+    monkeypatch.delenv("ARI_BRAIN_PROVIDER", raising=False)
+    assert brain_usage.api_budget_blocks(None) is False
+    monkeypatch.setenv("ARI_BRAIN_PROVIDER", "api")
+    assert brain_usage.api_budget_blocks(None) is True

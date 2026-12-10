@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 from ari_core.brain import DEEP_MODEL, brain_provider, make_client
 from ari_core.brain_plan import PlanUnavailable
 from ari_core.brain_plan import complete as plan_complete
-from ari_core.brain_usage import ModelCall, month_spend, record_model_call
+from ari_core.brain_usage import ModelCall, api_budget_blocks, month_spend, record_model_call
 from ari_core.build_story import gather, story_repo
 from ari_core.core.paths import DB_PATH
 from ari_core.modules.self_documentation.library import ContentItem, get_content_item, record_review
@@ -148,7 +148,7 @@ def review(
         raise ValueError(f"{item.title} has no script to review.")
     rules = rule_checks(item)
     commits = _commits(item, repo or story_repo())
-    if month_spend(session, now=now or datetime.now(tz=UTC)).exhausted:
+    if api_budget_blocks(session, now=now or datetime.now(tz=UTC)):
         raise ValueError("This month's model budget is used up, so ARI can't review scripts right now.")
     try:
         written, call = write({"day": item.day_number, "commits": commits, "scripts": list(item.scripts)})

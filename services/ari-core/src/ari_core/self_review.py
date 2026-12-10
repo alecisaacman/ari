@@ -26,7 +26,7 @@ from ari_core.apple import AppleDesk, AppleError
 from ari_core.brain import DEEP_MODEL, brain_provider, make_client
 from ari_core.brain_plan import PlanUnavailable
 from ari_core.brain_plan import complete as plan_complete
-from ari_core.brain_usage import ModelCall, month_spend, record_model_call
+from ari_core.brain_usage import ModelCall, api_budget_blocks, month_spend, record_model_call
 from ari_core.builds import propose_build
 from ari_core.modules.notes.db import save_ari_note
 from ari_core.panel import recent_exchange
@@ -212,7 +212,7 @@ def run_review(
     """Gather, write, and keep a review. None when it couldn't be written; on_skip hears why."""
     skipped = on_skip or (lambda reason: None)
     current = now or datetime.now(tz=UTC)
-    if month_spend(session, now=current).exhausted:
+    if api_budget_blocks(session, now=current):
         skipped("this month's budget is used up")
         return None
     facts = gather(session, kind=kind, now=current, apple=apple)
