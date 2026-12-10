@@ -143,7 +143,7 @@ def check_records(session: Session, *, now: datetime, builder_on: bool) -> list[
     if waiting is not None and waiting.decided_at is not None:
         hours = int((now - _utc(waiting.decided_at)).total_seconds() // 3600)
         if now - _utc(waiting.decided_at) >= APPROVED_WAITING_AFTER:
-            why = ("The “ARI builds” task in the Claude app runs it at 10:45 PM, but only while the app is open."
+            why = ("The nightly loop builds it at 11 PM; `python -m ari_core.nightly status` shows its last night."
                    if builder_on else "The builder is off; `ari-live connect-builds` turns it on.")
             problems.append(Problem(
                 key=f"{RECORDS}approved-waiting",
@@ -151,6 +151,33 @@ def check_records(session: Session, *, now: datetime, builder_on: bool) -> list[
                 label="The nightly builder",
             ))
     return problems
+
+
+def check_loop(*, now: datetime, loop_on: bool, home: Path | None = None) -> list[Problem]:
+    """The nightly self-improvement loop failed, or hasn't run for over a day."""
+    if not loop_on:
+        return []
+    from ari_core.nightly import MISSED_AFTER, last_night
+
+    night = last_night(home)
+    if night is None:
+        return []  # not run yet since it was turned on; the first night will say
+    if night.get("error"):
+        return [Problem(
+            key=f"{RECORDS}loop-failed",
+            text=(f"Last night's self-improvement run failed: {night['error']} "
+                  "`python -m ari_core.nightly status` shows the rest."),
+            label="The nightly self-improvement loop",
+        )]
+    started = datetime.fromisoformat(str(night["started_at"]))
+    if now - _utc(started) > MISSED_AFTER:
+        return [Problem(
+            key=f"{RECORDS}loop-missed",
+            text=(f"The nightly self-improvement loop hasn't run since {started.astimezone():%a %-I:%M %p}. "
+                  "The Mac may have been asleep at 11 PM, or its job isn't loaded (`ari-live setup`)."),
+            label="The nightly self-improvement loop",
+        )]
+    return []
 
 
 def check_spend(session: Session, *, now: datetime, daily_alert_usd: float | None = None) -> list[Problem]:

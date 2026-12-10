@@ -1,8 +1,10 @@
 """ARI builds what Alec approved, in a Claude session he can watch, and ships it when he says so.
 
-A build Alec approves ("yes" to a review's proposal) waits on the build list. Each night
-at 10:45 PM, after the night review, a scheduled task in the Claude app starts a session
-that runs `python -m ari_core.builder claim` ("Run now" on the task starts one sooner).
+A build Alec approves ("yes" to a proposal) waits on the build list. Each night at 11 PM
+the self-improvement loop (ari_core.nightly, a launchd job) claims it, has Claude Code
+build it on Alec's plan, has Codex review it and the scorekeeper score it. Before the
+loop, a scheduled task in the Claude app started a session that ran
+`python -m ari_core.builder claim`; that still works for a build he wants to watch.
 It was hourly at first, but every session loads the full Claude Code context, about
 $0.27 at API rates, so 24 a day mostly spent Alec's plan finding nothing approved. When the last build finished long enough ago
 (ARI_BUILD_EVERY_HOURS, 5 by default), claim takes the oldest approved build, makes a

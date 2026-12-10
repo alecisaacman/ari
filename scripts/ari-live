@@ -12,7 +12,7 @@ and tests it first, then switches `current`; the previous release stays for roll
   ari-live connect-apple                           connect ARI to Reminders (GET DONE) and Calendar
   ari-live connect-mac                             let ARI control this Mac when Alec texts it
   ari-live connect-gmail                           let ARI read Gmail (asks for an app password)
-  ari-live connect-builds                          let ARI build approved builds on a schedule
+  ari-live connect-builds                          turn on the nightly self-improvement loop
   ari-live connect-replicate                       let ARI's studio narrate on Replicate ($5/month cap)
   ari-live status                                   what's live, and what's running
   ari-live setup                                    point ARI's launchd jobs at `current`
@@ -53,6 +53,9 @@ HUB_LABEL = f"{PREFIX}.hub"
 POLL_LABEL = f"{PREFIX}.imessage-poll"
 DUMP_LABEL = f"{PREFIX}.imessage-dump"
 BUILDER_LABEL = f"{PREFIX}.builder"
+NIGHTLY_LABEL = f"{PREFIX}.nightly"
+# The self-improvement loop's one run a night (ari_core.nightly), after the night review.
+NIGHTLY_AT = {"Hour": 23, "Minute": 0}
 # Desktop pets, one app per character, all built from tools/ari-pet.
 PETS = {
     "ARI Pet": {
@@ -301,8 +304,20 @@ def setup() -> int:
             "StandardOutPath": str(LOGS / "pets.log"),
             "StandardErrorPath": str(LOGS / "pets.log"),
         }
-    # Builds run in Claude app sessions now (a scheduled task), not a background job.
     _retire(BUILDER_LABEL)
+    # The nightly self-improvement loop, on Alec's plans. It does nothing until
+    # `ari-live connect-builds`; launchd runs a missed night when the Mac wakes.
+    plists[NIGHTLY_LABEL] = {
+        "Label": NIGHTLY_LABEL,
+        "ProgramArguments": [str(python), "-m", "ari_core.nightly", "run"],
+        "WorkingDirectory": str(CURRENT),
+        "StartCalendarInterval": NIGHTLY_AT,
+        "RunAtLoad": False,
+        "Umask": 0o077,
+        "EnvironmentVariables": {"ARI_HOME": str(ARI_HOME), "PATH": f"{Path.home() / '.local' / 'bin'}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"},
+        "StandardOutPath": str(LOGS / "nightly.log"),
+        "StandardErrorPath": str(LOGS / "nightly.log"),
+    }
     for label, command in ((API_LABEL, "serve-api"), (HUB_LABEL, "serve-hub")):
         plists[label] = {
             "Label": label,
@@ -425,7 +440,7 @@ def _retire(label: str) -> None:
 
 
 def connect_builds() -> int:
-    """Turn on ARI's builder: approved builds get built on a branch, about every 5 hours.
+    """Turn on the nightly self-improvement loop: approved builds get built on a branch.
 
     It builds from the repository releases come from (the live release's origin), whose
     own origin is GitHub. Nothing goes live until Alec says "ship it".
@@ -444,8 +459,15 @@ def connect_builds() -> int:
     _turn_on("ARI_AUTOBUILD")
     _set_env("ARI_SOURCE_REPO", source)
     _set_env("ARI_CLAUDE", claude)
-    print(f"ARI's builder is on. Approved builds are built from {source}, at most every 5 hours,")
-    print("by the hourly \"ARI builds\" scheduled task in the Claude app.")
+    codex = shutil.which("codex") or str(Path.home() / ".local" / "bin" / "codex")
+    if Path(codex).exists():
+        _set_env("ARI_CODEX", codex)
+    print(f"ARI's builder is on. Each night at 11 PM the self-improvement loop builds what you")
+    print(f"approved from {source} (Claude Code builds, Codex reviews, the scorekeeper scores it),")
+    print("or proposes the next build. It runs on your plans, never the API.")
+    print("Turn off the old \"ARI builds\" scheduled task in the Claude app; this replaces it.")
+    if not Path(codex).exists():
+        print("Codex CLI isn't installed, so builds go unreviewed until it is (npm i -g @openai/codex).")
     return 0
 
 
