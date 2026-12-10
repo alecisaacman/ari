@@ -72,3 +72,59 @@ def test_replay_runs_each_version_with_its_own_code(tmp_path: Path) -> None:
     assert card.replay_error is None, card.replay_error
     assert card.replay["stop"]["met"] is True
     json.dumps(card.to_dict())
+
+
+def test_a_deleted_test_swapped_for_a_trivial_one_is_worse() -> None:
+    # The count stays level and nothing is "newly failing", but the test that broke is gone.
+    old = Card(ref="old", commit="old", tests_passed=2, tests_passed_names=["t::real", "t::other"])
+    new = Card(ref="new", commit="new", tests_passed=2, tests_passed_names=["t::other", "t::trivial"])
+    result = compare(old, new)
+    assert result["verdict"] == "worse"
+    assert result["worse"] == ["test that passed is gone (removed, renamed or skipped): t::real"]
+
+
+def test_a_test_that_now_fails_is_reported_once_not_also_as_gone() -> None:
+    old = Card(ref="old", commit="old", tests_passed=1, tests_passed_names=["t::a"])
+    new = Card(ref="new", commit="new", tests_passed=0, tests_failed=["t::a"])
+    assert compare(old, new)["worse"] == ["test now fails: t::a"]
+
+
+def test_added_tests_alone_are_not_worse() -> None:
+    old = Card(ref="old", commit="old", tests_passed=1, tests_passed_names=["t::a"])
+    new = Card(ref="new", commit="new", tests_passed=2, tests_passed_names=["t::a", "t::b"])
+    assert compare(old, new)["verdict"] == "same"
+
+
+def test_a_run_that_fails_outside_any_test_cannot_be_scored(tmp_path: Path, monkeypatch) -> None:
+    # Like tests/conftest.py's protected-state guard: every test passes, the session fails.
+    from ari_core.modules.scorekeeper.score import _run_tests
+
+    script = tmp_path / "fake_pytest.py"
+    script.write_text(
+        "import sys\n"
+        "path = next(a.split('=', 1)[1] for a in sys.argv if a.startswith('--junitxml='))\n"
+        "open(path, 'w').write('<testsuite><testcase classname=\"t\" name=\"a\"/></testsuite>')\n"
+        "print('protected ARI state changed during tests')\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ARI_SCORE_TEST_COMMAND", f"python {script}")
+    card = Card(ref="new", commit="new")
+    _run_tests(tmp_path, tmp_path / "junit.xml", card)
+    assert card.tests_passed == 1
+    assert card.tests_error and "outside any test" in card.tests_error
+    assert compare(Card(ref="old", commit="old", tests_passed=1, tests_passed_names=["t::a"]), card)["verdict"] == "worse"
+
+
+def test_a_correction_after_harvest_updates_the_stored_case(tmp_path: Path) -> None:
+    path = tmp_path / "cases.jsonl"
+    first = extract("imessage", [_say("user", "remind me at 5"), _say("assistant", "Done, 5 AM.")])
+    assert append_new(path, first) == 1 and load(path)[0]["accepted"] is True
+    later = extract("imessage", [
+        _say("user", "remind me at 5"), _say("assistant", "Done, 5 AM."),
+        _say("user", "no, 5 PM"), _say("assistant", "Fixed: 5 PM."),
+    ])
+    assert append_new(path, later) == 1  # only "no, 5 PM" is new
+    stored = {case["message"]: case["accepted"] for case in load(path)}
+    assert stored == {"remind me at 5": False, "no, 5 PM": True}
+    assert (path.stat().st_mode & 0o777) == 0o600
