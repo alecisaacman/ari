@@ -87,7 +87,7 @@ def test_an_approved_build_nobody_picked_up_is_told_with_the_likely_reason(tmp_p
         decide_build(session, build.id, "approve", now=NOW)
         assert check_records(session, now=NOW + timedelta(hours=20), builder_on=True) == []  # tonight's run is coming
         [waiting] = check_records(session, now=NOW + timedelta(hours=31), builder_on=True)
-        assert "31 hours ago" in waiting.text and "Claude app" in waiting.text
+        assert "31 hours ago" in waiting.text and "nightly loop" in waiting.text
         [off] = check_records(session, now=NOW + timedelta(hours=31), builder_on=False)
         assert "connect-builds" in off.text
 

@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["title", "why", "brief"],
+  "properties": {
+    "title": {"type": "string", "description": "A few words naming the build, in Alec's terms."},
+    "why": {"type": "string", "description": "One or two plain sentences: what ARI's records show that this fixes or adds."},
+    "brief": {"type": "string", "description": "What to build and how to know it works, for an unattended coding session: the files to touch, the tests to add."}
+  }
+}

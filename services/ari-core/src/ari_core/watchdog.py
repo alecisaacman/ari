@@ -24,6 +24,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ari_core.builds import APPROVED, SHIPPING
+from ari_core.core.env import ari_home
 
 # A ship takes minutes: tests, push, install. Past this, the ship step died.
 SHIPPING_STALLED_AFTER = timedelta(minutes=30)
@@ -143,7 +144,7 @@ def check_records(session: Session, *, now: datetime, builder_on: bool) -> list[
     if waiting is not None and waiting.decided_at is not None:
         hours = int((now - _utc(waiting.decided_at)).total_seconds() // 3600)
         if now - _utc(waiting.decided_at) >= APPROVED_WAITING_AFTER:
-            why = ("The “ARI builds” task in the Claude app runs it at 10:45 PM, but only while the app is open."
+            why = ("The nightly loop builds it at 11 PM; `python -m ari_core.nightly status` shows its last night."
                    if builder_on else "The builder is off; `ari-live connect-builds` turns it on.")
             problems.append(Problem(
                 key=f"{RECORDS}approved-waiting",
@@ -151,6 +152,49 @@ def check_records(session: Session, *, now: datetime, builder_on: bool) -> list[
                 label="The nightly builder",
             ))
     return problems
+
+
+def check_loop(*, now: datetime, loop_on: bool, home: Path | None = None) -> list[Problem]:
+    """The nightly self-improvement loop failed, or hasn't run for over a day."""
+    if not loop_on:
+        return []
+    from ari_core.nightly import MISSED_AFTER, last_night
+
+    night = last_night(home)
+    if night is None:
+        # Not run yet. The watchdog remembers when it first saw the loop on, so a job that
+        # was never loaded, or dies before its first record, is still caught.
+        marker = (home or ari_home()) / "state" / "loop" / "first-seen-on"
+        try:
+            first_seen = _utc(datetime.fromisoformat(marker.read_text(encoding="utf-8").strip()))
+        except (OSError, ValueError):
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(now.isoformat(), encoding="utf-8")
+            return []
+        if now - first_seen <= MISSED_AFTER:
+            return []
+        return [Problem(
+            key=f"{RECORDS}loop-missed",
+            text=("The nightly self-improvement loop is on but hasn't run once. Its launchd job may not be "
+                  "loaded (`ari-live setup`), or it fails before it starts (runtime/logs/nightly.log under ~/ARI)."),
+            label="The nightly self-improvement loop",
+        )]
+    if night.get("error"):
+        return [Problem(
+            key=f"{RECORDS}loop-failed",
+            text=(f"Last night's self-improvement run failed: {night['error']} "
+                  "`python -m ari_core.nightly status` shows the rest."),
+            label="The nightly self-improvement loop",
+        )]
+    started = datetime.fromisoformat(str(night["started_at"]))
+    if now - _utc(started) > MISSED_AFTER:
+        return [Problem(
+            key=f"{RECORDS}loop-missed",
+            text=(f"The nightly self-improvement loop hasn't run since {started.astimezone():%a %-I:%M %p}. "
+                  "The Mac may have been asleep at 11 PM, or its job isn't loaded (`ari-live setup`)."),
+            label="The nightly self-improvement loop",
+        )]
+    return []
 
 
 def check_spend(session: Session, *, now: datetime, daily_alert_usd: float | None = None) -> list[Problem]:

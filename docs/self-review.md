@@ -31,8 +31,8 @@ Proposals come from a nightly self-evaluation, not from the reviews. The reviews
 short, about my day, and written through the API; asked to propose a build too, they
 almost always proposed nothing, so in a month the list got one entry.
 
-Every "ARI builds" session (below) evaluates ARI, on my Claude plan rather than API
-credits, after building whatever I approved. `python -m ari_core.self_evaluation
+The nightly self-improvement loop (below) evaluates ARI, on my Claude plan rather than
+API credits, on any night with nothing approved and nothing waiting on me. `python -m ari_core.self_evaluation
 evidence` prints what ARI knows about itself:
 
 - **Health**: an audit of every part (poller, both reviews, API credits and spend,
@@ -72,22 +72,27 @@ to the list (`build_proposals`, which the hub shows).
 
 ## Approved builds build themselves
 
-With the builder on (`ari-live connect-builds`), a scheduled task in the Claude app,
-"ARI builds", starts a session I can watch, steer, or stop, each night at 10:45 PM,
-after the night review ("Run now" on the task starts one sooner). It ran hourly at
-first; each session loads the full Claude Code context (about $0.27 at API rates), so
-24 sessions a day mostly spent my plan's usage finding nothing approved. The session runs
-`python -m ari_core.builder claim`. At most every 5 hours (`ARI_BUILD_EVERY_HOURS`) that
-takes the oldest approved build, makes a fresh worktree on branch `ari/build-<id>` from
-GitHub's main under `~/ARI/builds`, and prints the brief. The session builds it there,
-commits, and runs `finish`, where ARI runs the tests itself: new commits and passing
-tests make the build `built`; anything else makes it `stuck`, with the reason. A session
-out of credits runs `give-back`, and the next night's run tries again. A build left half-done for 3 hours goes back on the list.
+With the builder on (`ari-live connect-builds`), launchd runs the nightly
+self-improvement loop at 11 PM (`python -m ari_core.nightly run`; see
+[execution/nightly.md](execution/nightly.md)). It never touches the API: Claude Code
+and Codex run on my plans, with API keys stripped from their environment.
+
+When a build is approved, the loop claims it (a fresh worktree on branch
+`ari/build-<id>` from GitHub's main under `~/ARI/builds`), has Claude Code build it
+headless and sandboxed, and runs the tests itself: new commits and passing tests make
+the build `built`; anything else makes it `stuck`, with the reason. Codex then reviews
+the branch read-only, and the scorekeeper scores it against main. A build that scores
+worse is dropped and never reaches me; one that touches ARI's guardrails waits for me
+unscored; otherwise the review and the score go in its result. A plan limit puts the
+build back for the next night. A build left half-done for 3 hours goes back on the list.
+
+The old way still works for a build I want to watch: a Claude session runs
+`python -m ari_core.builder claim`, builds, and runs `finish`.
 
 ARI texts me each result once. Nothing goes live until I say "ship it": ARI then brings
 the branch up to date with main, tests it again, pushes it to main, and installs it as
-the live release. Scheduled tasks run while the Claude app is open; one that was due
-while it was closed runs when it opens.
+the live release. launchd runs a night the Mac slept through when it wakes; a night
+that failed or didn't run reaches me by text through the watchdog.
 
 ## The build log
 

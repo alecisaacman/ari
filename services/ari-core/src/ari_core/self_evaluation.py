@@ -1,6 +1,6 @@
 """ARI evaluates itself each night, on Alec's Claude plan, and proposes the next build.
 
-The nightly "ARI builds" session in the Claude app builds an approved build when there
+The nightly self-improvement loop (ari_core.nightly) builds an approved build when there
 is one. When there isn't, it evaluates ARI instead: `evidence` prints what ARI's records
 show (tool use and errors, what Alec asked for, what shipped and whether it's used, what
 the watchdog has open, what ARI spends), the session reads the code it needs to judge,

@@ -1,8 +1,10 @@
 """ARI builds what Alec approved, in a Claude session he can watch, and ships it when he says so.
 
-A build Alec approves ("yes" to a review's proposal) waits on the build list. Each night
-at 10:45 PM, after the night review, a scheduled task in the Claude app starts a session
-that runs `python -m ari_core.builder claim` ("Run now" on the task starts one sooner).
+A build Alec approves ("yes" to a proposal) waits on the build list. Each night at 11 PM
+the self-improvement loop (ari_core.nightly, a launchd job) claims it, has Claude Code
+build it on Alec's plan, has Codex review it and the scorekeeper score it. Before the
+loop, a scheduled task in the Claude app started a session that ran
+`python -m ari_core.builder claim`; that still works for a build he wants to watch.
 It was hourly at first, but every session loads the full Claude Code context, about
 $0.27 at API rates, so 24 a day mostly spent Alec's plan finding nothing approved. When the last build finished long enough ago
 (ARI_BUILD_EVERY_HOURS, 5 by default), claim takes the oldest approved build, makes a
@@ -159,11 +161,7 @@ class Builder:
         """
         if is_paused():
             return "paused: `ari resume` first"
-        for stale in session.scalars(select(BuildProposalRow).where(BuildProposalRow.status == BUILDING)):
-            started = stale.built_at or stale.decided_at
-            if started is None or now - _utc(started) > ABANDONED_AFTER:
-                stale.status, stale.result = APPROVED, "The last attempt stopped partway; trying again."
-        session.commit()
+        self.recover_abandoned(session, now=now)
         last = self._state().get("last_built_at")
         if last and now - datetime.fromisoformat(last) < self.every:
             return "waiting: built recently"
@@ -190,6 +188,20 @@ class Builder:
             "instructions": BRIEF.format(branch=branch, title=row.title, why=row.why or "-", brief=row.brief or row.title),
         }
 
+    def recover_abandoned(self, session: Session, *, now: datetime) -> None:
+        """A build left `building` for hours by a session that stopped goes back to approved."""
+        for stale in session.scalars(select(BuildProposalRow).where(BuildProposalRow.status == BUILDING)):
+            started = stale.built_at or stale.decided_at
+            if started is None or now - _utc(started) > ABANDONED_AFTER:
+                stale.status, stale.result = APPROVED, "The last attempt stopped partway; trying again."
+        session.commit()
+
+    def verify(self, worktree: Path, *, summary: str) -> None:
+        """New commits and passing tests, or a BuildError that says which is missing."""
+        if self._git(worktree, "rev-list", "--count", "origin/main..HEAD").strip() == "0":
+            raise BuildError(f"No commits were made. The summary said: {summary}")
+        self._tests(worktree)
+
     def finish(self, session: Session, build_id: UUID, *, summary: str, now: datetime) -> str:
         """Check a claimed build: new commits and passing tests make it built, else stuck."""
         row = session.get(BuildProposalRow, build_id)
@@ -197,9 +209,7 @@ class Builder:
             return "that build isn't being built"
         worktree = self.builds_dir / row.branch.removeprefix("ari/")
         try:
-            if self._git(worktree, "rev-list", "--count", "origin/main..HEAD").strip() == "0":
-                raise BuildError(f"No commits were made. The summary said: {summary}")
-            self._tests(worktree)
+            self.verify(worktree, summary=summary)
         except (BuildError, subprocess.TimeoutExpired) as error:
             row.status, row.result, row.built_at = STUCK, str(error)[:RESULT_CHARS], now
             session.commit()

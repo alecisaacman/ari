@@ -55,6 +55,8 @@ PROTECTED_PATHS = (
     "services/ari-core/src/ari_core/conversation.py", "services/ari-core/src/ari_core/action_desk.py",
     "services/ari-core/src/ari_core/builds.py", "services/ari-core/src/ari_core/brain_usage.py",
     "services/ari-core/src/ari_core/modules/execution/session.py",
+    # The nightly loop: its score gate, run caps and API-key stripping, and its schemas.
+    "services/ari-core/src/ari_core/nightly.py", "config/schemas/",
 )
 # Files anywhere in the tree that change how the tests themselves run or what they collect.
 PROTECTED_NAMES = ("conftest.py", "pytest.ini", "tox.ini", "setup.cfg")
@@ -560,13 +562,7 @@ class Conductor:
         from ..scorekeeper.__main__ import all_cases
         from ..scorekeeper.score import compare, score_ref
 
-        changed = subprocess.run(
-            ["git", "-C", str(worktree), "diff", "--name-only", f"{self.config.base_ref}...HEAD"],
-            capture_output=True, text=True, check=False,
-        ).stdout.split()
-        guarded = [path for path in changed
-                   if path.startswith(PROTECTED_PATHS) or path.rsplit("/", 1)[-1] in PROTECTED_NAMES]
-        guarded += _tests_rewritten(worktree, self.config.base_ref)
+        guarded = guarded_changes(worktree, self.config.base_ref)
         if guarded:
             self._set(task_id, status="needs_you",
                       note=f"{note} It changes ARI's guardrails ({', '.join(guarded[:3])}), so it isn't scored: yours to judge.")
@@ -1005,6 +1001,19 @@ class _AutoClose:
 
     def __exit__(self, *exc: object) -> None:
         self.connection.close()
+
+
+def guarded_changes(worktree: Path, base_ref: str) -> list[str]:
+    """The files a branch changes that the scorekeeper can't judge: ARI's guardrails, the
+    grader itself, how the tests run, and lines taken out of existing tests. A branch that
+    touches any of them goes to Alec unscored."""
+    changed = subprocess.run(
+        ["git", "-C", str(worktree), "diff", "--name-only", f"{base_ref}...HEAD"],
+        capture_output=True, text=True, check=False,
+    ).stdout.split()
+    guarded = [path for path in changed
+               if path.startswith(PROTECTED_PATHS) or path.rsplit("/", 1)[-1] in PROTECTED_NAMES]
+    return guarded + [path for path in _tests_rewritten(worktree, base_ref) if path not in guarded]
 
 
 def _is_test_file(path: str) -> bool:

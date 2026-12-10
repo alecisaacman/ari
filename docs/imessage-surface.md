@@ -187,7 +187,8 @@ writing over one log line. Each poll, the watchdog decides what Alec hears:
   part reports working again, ARI says so once.
 - **ARI's records** are checked every poll: a build still "shipping" after 30
   minutes (the ship step died), and an approved build no builder has picked up
-  for 30 hours (usually the Claude app was closed at 10:45 PM).
+  for 30 hours, and the nightly self-improvement loop failing or not running for
+  26 hours (the Mac was off, or its launchd job isn't loaded).
 - **API spend** is checked every poll. A normal day is a few cents. A day past
   `ARI_SPEND_DAILY_ALERT_USD` ($0.25), or any spend from a source that isn't one
   of ARI's known channels (`KNOWN_SPEND_CHANNELS`), is texted once that day with

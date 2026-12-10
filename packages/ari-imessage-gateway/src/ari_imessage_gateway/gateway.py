@@ -45,7 +45,7 @@ from ari_core.self_evaluation import announcement as proposal_text
 from ari_core.self_evaluation import unannounced as unannounced_proposals
 from ari_core.self_review import Write as ReviewWriter
 from ari_core.self_review import run_review
-from ari_core.watchdog import RECORDS, Problem, Watchdog, check_records, check_spend
+from ari_core.watchdog import RECORDS, Problem, Watchdog, check_loop, check_records, check_spend
 from ari_memory.tables import AlertRow
 from ari_state import AlertChannel, AlertEscalationLevel, AlertStatus
 from sqlalchemy import select
@@ -596,8 +596,10 @@ class ImessageGateway:
         watchdog = Watchdog(self.settings.state_dir / "watchdog.json")
         try:
             with self.session_factory() as session:
-                records = check_records(session, now=now, builder_on=os.environ.get("ARI_AUTOBUILD") == "1")
+                builder_on = os.environ.get("ARI_AUTOBUILD") == "1"
+                records = check_records(session, now=now, builder_on=builder_on)
                 records += check_spend(session, now=now)
+                records += check_loop(now=now, loop_on=builder_on)
             notices = watchdog.observe([*report.problems, *records], cleared={*report.cleared, RECORDS}, now=now)
         except Exception as error:  # noqa: BLE001 - the watchdog never stops messaging
             report.detail = f"The watchdog failed: {type(error).__name__}: {error}"
