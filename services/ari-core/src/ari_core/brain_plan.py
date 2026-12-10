@@ -31,6 +31,8 @@ SERVER_NAME = "ari"
 HISTORY_MESSAGES = 20
 TIMEOUT_SECONDS = 180.0
 MAX_TURNS = 14
+ONE_SHOT_TIMEOUT_SECONDS = 300.0
+ONE_SHOT_MAX_TURNS = 8
 DEFAULT_MODEL = "sonnet"
 PLAN_ADDENDUM = """
 
@@ -73,6 +75,59 @@ def respond_via_plan(
             raise PlanUnavailable(f"{type(error).__name__}: {error}") from error
 
 
+def complete(
+    system: str,
+    prompt: str,
+    *,
+    schema: dict[str, Any] | None = None,
+    model: str | None = None,
+    effort: str = "medium",
+    web_search: bool = False,
+    query: Callable[..., Any] | None = None,
+    timeout: float = ONE_SHOT_TIMEOUT_SECONDS,
+) -> Any:
+    """One answer from Claude on Alec's plan, with no ARI tools: text, or a dict matching schema.
+
+    For ARI's writing jobs (reviews, the build story, script review, research). Raises
+    PlanUnavailable when the plan can't answer or the answer doesn't fit the schema.
+    """
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    tools = ["WebSearch"] if web_search else []
+    options = ClaudeAgentOptions(
+        system_prompt=system,
+        tools=tools,
+        allowed_tools=list(tools),
+        permission_mode="dontAsk",
+        mcp_servers={},
+        strict_mcp_config=True,
+        setting_sources=[],
+        model=model or os.environ.get("ARI_PLAN_MODEL") or DEFAULT_MODEL,
+        effort=effort,
+        max_turns=ONE_SHOT_MAX_TURNS if web_search else 3,
+        env=claude_env(),
+        cli_path=os.environ.get("ARI_CLAUDE") or None,
+        output_format={"type": "json_schema", "schema": schema} if schema else None,
+    )
+    run = query or _sdk_query()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(asyncio.run, _collect_result(run, prompt, options))
+        try:
+            result = future.result(timeout=timeout)
+        except FutureTimeout as error:
+            raise PlanUnavailable(f"no answer within {int(timeout)} seconds") from error
+        except PlanUnavailable:
+            raise
+        except Exception as error:
+            raise PlanUnavailable(f"{type(error).__name__}: {error}") from error
+    if schema is None:
+        return (getattr(result, "result", None) or "").strip()
+    structured = getattr(result, "structured_output", None)
+    if not isinstance(structured, dict):
+        raise PlanUnavailable("the plan's answer didn't fit the expected shape")
+    return structured
+
+
 def _sdk_query() -> Callable[..., Any]:
     from claude_agent_sdk import query
 
@@ -80,6 +135,11 @@ def _sdk_query() -> Callable[..., Any]:
 
 
 async def _collect(run: Callable[..., Any], prompt: str, options: Any) -> str:
+    result = await _collect_result(run, prompt, options)
+    return (getattr(result, "result", None) or "").strip()
+
+
+async def _collect_result(run: Callable[..., Any], prompt: str, options: Any) -> Any:
     result = None
     async for message in run(prompt=prompt, options=options):
         if type(message).__name__ == "ResultMessage":
@@ -89,7 +149,7 @@ async def _collect(run: Callable[..., Any], prompt: str, options: Any) -> str:
     if getattr(result, "is_error", False):
         detail = getattr(result, "result", None) or getattr(result, "errors", None) or getattr(result, "subtype", "")
         raise PlanUnavailable(f"the plan session failed: {detail}")
-    return (getattr(result, "result", None) or "").strip()
+    return result
 
 
 def _prompt(text: str, history: list[dict[str, Any]]) -> str:

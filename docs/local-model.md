@@ -29,14 +29,20 @@ Model choice on the plan: `ARI_PLAN_MODEL` (default `sonnet`). A message that st
 | Texting ARI (the brain) | Plan, then local model |
 | ARI's own record (`self_record.py`) | Local model, else plain facts |
 | Builds (`builder.py`) | Plan (Claude Code), already |
-| Nightly self-review, build story, script review, company research | Still the API key; next to move |
+| Morning and night review, build story, script review | Plan (`brain_plan.complete`, structured output) |
+| Company research for job applications | Plan, with WebSearch only |
 
-The four still on the API use forced structured-output tools; they can run on the plan
-too, with the Agent SDK's structured output, and are the next change.
+`brain_plan.complete(system, prompt, *, schema=None, model=None, effort="medium",
+web_search=False)` is the one-shot entry point for any job that needs one answer and no ARI
+tools: it returns text, or a dict matching `schema`, and raises `PlanUnavailable`. Jobs on
+the plan record no API spend. With `ARI_BRAIN_PROVIDER=api`, every piece goes back to the
+API exactly as before.
 
 ## ARI's own record
 
-`python -m ari_core.self_record write` keeps one entry per day: what shipped, which tools
+Each night after 10:30 PM the iMessage poll writes one entry (`keep_daily_record`; it
+sends Alec nothing, and a failure reaches him through the watchdog).
+`python -m ari_core.self_record write` adds one by hand. An entry holds what shipped, which tools
 were used, and where the brain ran (on the plan, offline, or not at all, from
 `~/ARI/logs/ari-events.jsonl`). The local model writes it in ARI's voice from those facts
 only; if the local model is off, the plain facts are kept instead. Entries are ARI notes

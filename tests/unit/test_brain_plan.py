@@ -152,3 +152,80 @@ def test_offline_note_is_on_local_replies():
     reply = offline_reply("hi", [{"role": "assistant", "content": [{"type": "text", "text": "Morning."}]}],
                           complete=lambda system, prompt: "Hello." if "ARI: Morning." in prompt else "?")
     assert reply.startswith("Hello.") and reply.endswith(OFFLINE_NOTE)
+
+
+def _result_query(**fields: Any):
+    class ResultMessage(SimpleNamespace):
+        pass
+
+    seen: dict[str, Any] = {}
+
+    async def fake_query(*, prompt: str, options: Any):
+        seen["options"] = options
+        seen["prompt"] = prompt
+        yield ResultMessage(is_error=False, **fields)
+
+    return fake_query, seen
+
+
+def test_complete_returns_structured_output_with_no_ari_tools():
+    fake, seen = _result_query(result="", structured_output={"message": "Good day."})
+    written = brain_plan.complete("sys", "facts", schema={"type": "object"}, effort="low", query=fake)
+    assert written == {"message": "Good day."}
+    options = seen["options"]
+    assert options.tools == [] and options.mcp_servers == {}
+    assert options.output_format == {"type": "json_schema", "schema": {"type": "object"}}
+    assert "ANTHROPIC_API_KEY" not in options.env
+
+
+def test_complete_without_the_schema_shape_is_unavailable():
+    fake, _ = _result_query(result="prose", structured_output=None)
+    try:
+        brain_plan.complete("sys", "facts", schema={"type": "object"}, query=fake)
+    except PlanUnavailable:
+        pass
+    else:
+        raise AssertionError("expected PlanUnavailable")
+
+
+def test_complete_with_web_search_allows_only_web_search():
+    fake, seen = _result_query(result=" text ")
+    assert brain_plan.complete("sys", "q", web_search=True, query=fake) == "text"
+    assert seen["options"].tools == ["WebSearch"] and seen["options"].allowed_tools == ["WebSearch"]
+
+
+def test_nightly_jobs_run_on_the_plan_by_default(monkeypatch):
+    from ari_core import build_story, company_research, script_review, self_review
+
+    monkeypatch.delenv("ARI_BRAIN_PROVIDER", raising=False)
+    calls: list[dict[str, Any]] = []
+
+    def fake_complete(system, prompt, **kwargs):
+        calls.append(kwargs)
+        return '{"summary": "ok", "findings": []}' if kwargs.get("web_search") else {"message": "m"}
+
+    for module in (self_review, build_story, script_review):
+        monkeypatch.setattr(module, "plan_complete", fake_complete)
+        monkeypatch.setattr(module, "make_client", lambda: (_ for _ in ()).throw(AssertionError("API used")))
+    monkeypatch.setattr(brain_plan, "complete", fake_complete)
+
+    assert self_review.write_with_model("morning", {}) == ({"message": "m"}, None)
+    assert build_story.write_with_model({"day": 3}) == ({"message": "m"}, None)
+    assert script_review.write_with_model({"day": 3}) == ({"message": "m"}, None)
+    research = company_research.research_company("Acme")
+    assert research.summary == "ok" and research.call is None
+    assert [bool(call.get("schema")) for call in calls] == [True, True, True, False]
+
+
+def test_a_review_the_plan_cant_write_is_skipped_with_the_reason(monkeypatch):
+    from ari_core import self_review
+
+    reasons: list[str] = []
+
+    def down(kind, facts):
+        raise PlanUnavailable("usage limit")
+
+    monkeypatch.setattr(self_review, "month_spend", lambda session, now: SimpleNamespace(exhausted=False))
+    monkeypatch.setattr(self_review, "gather", lambda session, **kwargs: {})
+    assert self_review.run_review(None, kind="morning", write=down, on_skip=reasons.append) is None
+    assert "usage limit" in reasons[0]

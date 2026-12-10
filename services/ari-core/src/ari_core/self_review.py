@@ -23,7 +23,9 @@ import anthropic
 from sqlalchemy.orm import Session
 
 from ari_core.apple import AppleDesk, AppleError
-from ari_core.brain import DEEP_MODEL, make_client
+from ari_core.brain import DEEP_MODEL, brain_provider, make_client
+from ari_core.brain_plan import PlanUnavailable
+from ari_core.brain_plan import complete as plan_complete
 from ari_core.brain_usage import ModelCall, month_spend, record_model_call
 from ari_core.builds import propose_build
 from ari_core.modules.notes.db import save_ari_note
@@ -166,6 +168,19 @@ KEY_REJECTED_REASON = "Anthropic rejected ARI's API key"
 
 
 def write_with_model(kind: str, facts: dict[str, Any]) -> tuple[dict[str, Any], ModelCall | None]:
+    """The review, on Alec's plan by default (no API spend, so no ModelCall), or the API."""
+    if brain_provider() == "plan":
+        written = plan_complete(
+            REVIEW_PROMPT.format(kind=kind, purpose=PURPOSE[kind]),
+            json.dumps(facts, default=str),
+            schema=SEND_REVIEW_TOOL["input_schema"],
+            effort=REVIEW_EFFORT,
+        )
+        return dict(written), None
+    return _write_via_api(kind, facts)
+
+
+def _write_via_api(kind: str, facts: dict[str, Any]) -> tuple[dict[str, Any], ModelCall | None]:
     client = make_client()
     response = client.messages.create(
         model=DEEP_MODEL,
@@ -206,6 +221,9 @@ def run_review(
     except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
         # Said plainly: the raw 401 body means nothing to Alec on his phone.
         skipped(KEY_REJECTED_REASON)
+        return None
+    except PlanUnavailable as error:
+        skipped(f"Claude on your plan didn't answer ({str(error)[:160]})")
         return None
     except anthropic.APIError as error:
         skipped(f"the model didn't answer ({type(error).__name__}: {str(error)[:160]})")

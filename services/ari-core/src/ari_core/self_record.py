@@ -122,12 +122,24 @@ def record_day(
     return body
 
 
+def keep_daily_record(session: Any, now: datetime) -> str:
+    """Today's entry from ARI's stores; the iMessage poll calls this once a night."""
+    from ari_core.build_log import recent_builds, tool_use
+    from ari_core.modules.notes.db import save_ari_note
+
+    since = now - timedelta(days=1)
+    return record_day(
+        now=now,
+        builds=recent_builds(session, since=since),
+        tools_used=tool_use(session, since=since),
+        save=save_ari_note,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     from ari_memory import DatabaseSettings, create_engine, create_session_factory
 
-    from ari_core.build_log import recent_builds, tool_use
     from ari_core.core.env import load_local_env
-    from ari_core.modules.notes.db import save_ari_note
 
     parser = argparse.ArgumentParser(prog="ari_core.self_record")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -137,10 +149,7 @@ def main(argv: list[str] | None = None) -> int:
     now = datetime.now(tz=UTC)
     factory = create_session_factory(create_engine(DatabaseSettings().database_url))
     with factory() as session:
-        since = now - timedelta(days=1)
-        builds = recent_builds(session, since=since)
-        tools_used = tool_use(session, since=since)
-    body = record_day(now=now, builds=builds, tools_used=tools_used, save=save_ari_note)
+        body = keep_daily_record(session, now)
     print(body)
     return 0
 

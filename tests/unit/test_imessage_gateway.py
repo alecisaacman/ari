@@ -1445,3 +1445,20 @@ def test_a_bare_yes_after_the_gateways_daily_notice_decides_the_build(settings, 
     _talk(session_factory, brain).take("yes", _ari_said(getattr(gateway_module, notice)))
     assert brain.texts == []
     assert _status(session_factory, build.id) == "approved"
+
+
+def test_aris_own_record_is_kept_once_a_night_and_sends_nothing(settings, session_factory) -> None:
+    kept: list[datetime] = []
+    today = datetime(2026, 12, 10, 21, 0).astimezone()
+    clock = {"now": today}
+    messages = FakeMessages()
+    gateway = make_gateway(settings, session_factory, messages=messages, now=lambda: clock["now"])
+    gateway.record_keeper = lambda session, now: kept.append(now)
+    seed(gateway, settings)
+    gateway.poll_once()
+    assert kept == []  # before 10:30 PM
+    clock["now"] = today.replace(hour=22, minute=40)
+    sent_before = len(messages.sent)
+    gateway.poll_once()
+    gateway.poll_once()
+    assert len(kept) == 1 and len(messages.sent) == sent_before
