@@ -119,10 +119,13 @@ def _doctor(settings: ImessageSettings) -> int:
         checks.append(("dump job writing", True, str(settings.dump_path)))
     except DumpUnavailable as error:
         checks.append(("dump job writing", False, f"{error} Load the dump job and give /usr/bin/sqlite3 Full Disk Access."))
-    credentials = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
-    checks.append(
-        ("brain credentials", credentials, "found" if credentials else "set ANTHROPIC_API_KEY in ARI_HOME/ari.env")
-    )
+    if os.environ.get("ARI_BRAIN_PROVIDER", "plan").strip().lower() == "api":
+        credentials = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+        checks.append(
+            ("brain credentials", credentials, "found" if credentials else "set ANTHROPIC_API_KEY in ARI_HOME/ari.env")
+        )
+    else:
+        checks.append(("brain on your Claude plan", True, "sign in once with `claude` in Terminal; no API key used"))
     try:
         ActionDesk()
         checks.append(("workspace for actions", True, os.environ.get("ARI_EXECUTION_ROOT", "")))
