@@ -11,7 +11,16 @@ from typing import Any
 import pytest
 from ari_core import nightly
 from ari_core.builder import Builder, unannounced
-from ari_core.builds import APPROVED, BUILT, DECLINED, PROPOSED, decide_build, propose_build
+from ari_core.builds import (
+    APPROVED,
+    BUILDING,
+    BUILT,
+    DECLINED,
+    PROPOSED,
+    STUCK,
+    decide_build,
+    propose_build,
+)
 from ari_core.modules.conductor.workers import WorkerRun
 from ari_core.nightly import Loop, LoopSettings
 from ari_core.watchdog import check_loop
@@ -24,24 +33,35 @@ NOW = datetime(2026, 12, 10, 7, 0, tzinfo=UTC)  # 11 PM Pacific
 class Shell:
     """git and the test run, answered without running anything."""
 
+    def __init__(self, *, edits: bool = True) -> None:
+        self.edits = edits
+        self.calls: list[list[str]] = []
+
     def __call__(self, argv, *, cwd=None, timeout=600, env=None):
         argv = list(argv)
+        self.calls.append(argv)
         if "rev-list" in argv:
-            return subprocess.CompletedProcess(argv, 0, "1\n", "")
+            committed = any("commit" in call for call in self.calls)
+            return subprocess.CompletedProcess(argv, 0, "1\n" if committed else "0\n", "")
+        if "--cached" in argv:
+            return subprocess.CompletedProcess(argv, 1 if self.edits else 0, "", "")
         return subprocess.CompletedProcess(argv, 0, "", "")
 
 
 class Agents:
     """Claude Code and Codex, answered from a script."""
 
-    def __init__(self, **answers: Any) -> None:
+    def __init__(self, on_review: Any = None, **answers: Any) -> None:
         self.answers = answers
+        self.on_review = on_review
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def __call__(self, worker: str, **kwargs: Any) -> WorkerRun:
         self.calls.append((worker, kwargs))
         kind = "review" if kwargs["review"] and worker == "codex" else (
             "evaluate" if kwargs["review"] else "build")
+        if kind == "review" and self.on_review is not None:
+            self.on_review()
         answer = self.answers.get(kind, {})
         return WorkerRun(
             worker=worker, mode="real", command=[worker], exit_code=answer.get("exit_code", 0), duration_ms=1,
@@ -57,10 +77,11 @@ def _verdict(verdict: str, *worse: str) -> dict[str, Any]:
     return {"verdict": verdict, "old": side, "new": side, "worse": list(worse), "better": [], "answers_changed": []}
 
 
-def _loop(tmp_path: Path, agents: Agents, *, verdict=None, approved: bool = True, runs: int = 3):
+def _loop(tmp_path: Path, agents: Agents, *, verdict=None, approved: bool = True, runs: int = 3,
+          shell: Shell | None = None):
     factory = create_session_factory(create_engine(f"sqlite+pysqlite:///{tmp_path / 'ari.db'}"))
     builder = Builder(source=tmp_path / "repo", builds_dir=tmp_path / "builds", state_path=tmp_path / "builder.json",
-                      run=Shell(), uv="uv")
+                      run=shell or Shell(), uv="uv")
     build_id = None
     if approved:
         with factory() as session:
@@ -208,3 +229,72 @@ def test_the_loop_process_never_holds_an_api_key(tmp_path, monkeypatch, capsys) 
 
     assert nightly.main(["status"]) == 0
     assert "ANTHROPIC_API_KEY" not in os.environ and "OPENAI_API_KEY" not in os.environ
+
+
+
+# ----- Codex review of PR 12 ---------------------------------------------------------------
+
+
+def test_ari_commits_the_agents_edits_before_checking_the_branch(tmp_path) -> None:
+    shell = Shell()
+    loop, factory, build_id = _loop(tmp_path, Agents(), shell=shell)
+    loop.run()
+    commit = next(call for call in shell.calls if "commit" in call)
+    assert "Retry the night review" in commit[-1] and "Built it." in commit[-1]
+    assert _row(factory, build_id).status == BUILT
+
+
+def test_an_agent_that_changed_nothing_leaves_the_build_stuck(tmp_path) -> None:
+    loop, factory, build_id = _loop(tmp_path, Agents(), shell=Shell(edits=False))
+    loop.run()
+    row = _row(factory, build_id)
+    assert row.status == STUCK and "No commits" in row.result
+
+
+def test_a_build_is_not_shippable_or_announced_until_review_and_score_are_in(tmp_path) -> None:
+    seen: list[tuple[str, list]] = []
+    holder: dict[str, Any] = {}
+
+    def during_review() -> None:
+        with holder["factory"]() as session:
+            row = session.get(BuildProposalRow, holder["id"])
+            seen.append((row.status, unannounced(session)))
+
+    loop, factory, build_id = _loop(tmp_path, Agents(on_review=during_review))
+    holder.update(factory=factory, id=build_id)
+    loop.run()
+    assert seen == [(BUILDING, [])]
+    assert _row(factory, build_id).status == BUILT
+
+
+def test_a_failed_build_run_is_stuck_even_if_its_work_passes(tmp_path) -> None:
+    loop, factory, build_id = _loop(tmp_path, Agents(build={"exit_code": 1}))
+    loop.run()
+    row = _row(factory, build_id)
+    assert row.status == STUCK and "kept on ari/build-" in row.result
+
+
+def test_a_build_left_building_by_a_dead_run_is_built_the_next_night(tmp_path) -> None:
+    agents = Agents()
+    loop, factory, build_id = _loop(tmp_path, agents)
+    with factory() as session:
+        row = session.get(BuildProposalRow, build_id)
+        row.status, row.built_at = BUILDING, NOW - timedelta(days=1)
+        session.commit()
+    night = loop.run()
+    assert night.step == "build" and _row(factory, build_id).status == BUILT
+
+
+def test_a_loop_that_never_runs_is_caught(tmp_path) -> None:
+    home = tmp_path / "home"
+    assert check_loop(now=NOW, loop_on=True, home=home) == []  # first seen now
+    assert check_loop(now=NOW + timedelta(hours=20), loop_on=True, home=home) == []
+    late = check_loop(now=NOW + timedelta(hours=27), loop_on=True, home=home)
+    assert len(late) == 1 and "hasn't run once" in late[0].text
+
+
+def test_the_nightly_loop_itself_is_a_guardrail() -> None:
+    from ari_core.modules.conductor.conductor import PROTECTED_PATHS
+
+    assert "services/ari-core/src/ari_core/nightly.py".startswith(PROTECTED_PATHS)
+    assert "config/schemas/build_proposal.json".startswith(PROTECTED_PATHS)

@@ -55,6 +55,8 @@ PROTECTED_PATHS = (
     "services/ari-core/src/ari_core/conversation.py", "services/ari-core/src/ari_core/action_desk.py",
     "services/ari-core/src/ari_core/builds.py", "services/ari-core/src/ari_core/brain_usage.py",
     "services/ari-core/src/ari_core/modules/execution/session.py",
+    # The nightly loop: its score gate, run caps and API-key stripping, and its schemas.
+    "services/ari-core/src/ari_core/nightly.py", "config/schemas/",
 )
 # Files anywhere in the tree that change how the tests themselves run or what they collect.
 PROTECTED_NAMES = ("conftest.py", "pytest.ini", "tox.ini", "setup.cfg")

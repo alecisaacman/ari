@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -35,8 +36,8 @@ from ari_memory.tables import BuildProposalRow
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from ari_core.builder import RESULT_CHARS, Builder
-from ari_core.builds import APPROVED, BUILT, DECLINED, PROPOSED
+from ari_core.builder import RESULT_CHARS, Builder, BuildError
+from ari_core.builds import APPROVED, BUILT, DECLINED, PROPOSED, STUCK
 from ari_core.core.env import ari_home
 from ari_core.core.paths import CONFIG_DIR
 from ari_core.core.pause import is_paused
@@ -162,6 +163,8 @@ class Loop:
         if is_paused():
             return "paused", "ARI is paused; nothing ran."
         with self.session_factory() as session:
+            # A build a dead run left `building` goes back to approved before anything else.
+            self.builder.recover_abandoned(session, now=now)
             approved = session.scalars(
                 select(BuildProposalRow).where(BuildProposalRow.status == APPROVED)
             ).first()
@@ -188,20 +191,49 @@ class Loop:
         schema = RESULT_SCHEMA.read_text(encoding="utf-8").strip()
         run = self._run("claude", night, prompt=claimed["instructions"] + BUILD_TAIL.format(schema=schema),
                         worktree=worktree, review=False, schema_path=RESULT_SCHEMA)
-        with self.session_factory() as session:
-            if run.limit_message:
+        if run.limit_message:
+            with self.session_factory() as session:
                 self.builder.give_back(session, build_id, reason=f"Waiting for Claude's plan: {run.limit_message}")
-                return f"Claude Code hit its plan limit; “{claimed['title']}” waits for the next night."
-            summary = (run.result or {}).get("summary") or ""
+            return f"Claude Code hit its plan limit; “{claimed['title']}” waits for the next night."
+        summary = (run.result or {}).get("summary") or ""
+        if not run.ok:
+            why = "it ran out of time" if run.timed_out else (
+                run.stderr_tail.strip().splitlines()[-1] if run.stderr_tail.strip() else f"exit code {run.exit_code}")
+            summary = f"Claude Code stopped: {why}. {summary}".strip()
+        # The agent edits; ARI commits (the build tools have no git writes), then checks the
+        # branch itself. The row stays `building` (not shippable, not announced) until the
+        # review and the score are in.
+        try:
+            self._commit(worktree, claimed["title"], summary)
             if not run.ok:
-                why = "it ran out of time" if run.timed_out else (
-                    run.stderr_tail.strip().splitlines()[-1] if run.stderr_tail.strip() else f"exit code {run.exit_code}")
-                summary = f"Claude Code stopped: {why}. {summary}".strip()
-            finished = self.builder.finish(session, build_id, summary=summary or "Built.", now=self.clock())
-        if not finished.startswith("built"):
-            return f"Claude Code built “{claimed['title']}”, but {finished}."
+                # A run that failed is never built, even if what it left passes: its work
+                # stays committed on the branch for Alec to look at.
+                raise BuildError(f"{summary} Its work so far is kept on {claimed['branch']}.")
+            self.builder.verify(worktree, summary=summary or "none")
+        except (BuildError, subprocess.TimeoutExpired) as error:
+            self._settle(build_id, STUCK, str(error))
+            return f"Couldn't finish “{claimed['title']}”: {error}"
         review = self._review(night, claimed, worktree)
-        return self._gate(build_id, claimed, worktree, review)
+        return self._gate(build_id, claimed, worktree, f"{summary or 'Built.'} {review}")
+
+    def _commit(self, worktree: Path, title: str, summary: str) -> None:
+        run = self.builder.run
+        run(["git", "-C", str(worktree), "add", "-A"])
+        if run(["git", "-C", str(worktree), "diff", "--cached", "--quiet"]).returncode == 0:
+            return  # nothing new to commit (the agent may have committed itself)
+        message = f"{title}\n\n{summary or 'Built by the nightly loop.'}\n\nCo-Authored-By: Claude <noreply@anthropic.com>"
+        committed = run(["git", "-C", str(worktree), "commit", "-q", "-m", message])
+        if committed.returncode != 0:
+            raise BuildError(f"ARI couldn't commit the work: {(committed.stderr or committed.stdout).strip()[-300:]}")
+
+    def _settle(self, build_id: UUID, status: str, result: str) -> None:
+        """The one write that makes a build visible: built, stuck or dropped, with its result."""
+        with self.session_factory() as session:
+            row = session.get(BuildProposalRow, build_id)
+            assert row is not None
+            row.status, row.result, row.built_at = status, result.strip()[:RESULT_CHARS], self.clock()
+            session.commit()
+        self.builder._save_state(last_built_at=self.clock().isoformat())
 
     def _review(self, night: Night, claimed: dict[str, Any], worktree: Path) -> str:
         if not self._may_run(night, "codex"):
@@ -216,7 +248,7 @@ class Loop:
             return "Codex review: didn't finish."
         return f"Codex review: {run.result['summary']}"
 
-    def _gate(self, build_id: UUID, claimed: dict[str, Any], worktree: Path, review: str) -> str:
+    def _gate(self, build_id: UUID, claimed: dict[str, Any], worktree: Path, result: str) -> str:
         guarded = guarded_changes(worktree, BASE_REF)
         if guarded:
             score = f"Not scored: it changes ARI's guardrails ({', '.join(guarded[:3])}), so it's yours to judge."
@@ -231,20 +263,12 @@ class Loop:
                 score = (f"Scored {verdict['verdict']} against main: tests {old['tests_passed']} to "
                          f"{new['tests_passed']} passing, scenarios {old['scenarios_met']} to {new['scenarios_met']}.")
                 if verdict["verdict"] == "worse":
-                    with self.session_factory() as session:
-                        row = session.get(BuildProposalRow, build_id)
-                        assert row is not None
-                        # Dropped, never shown: a worse change doesn't reach Alec as "built".
-                        row.status = DECLINED
-                        row.result = f"Dropped by the nightly loop. {score} {'; '.join(verdict['worse'][:3])}"[:RESULT_CHARS]
-                        session.commit()
+                    # Dropped, never shown: a worse change doesn't reach Alec as "built".
+                    self._settle(build_id, DECLINED,
+                                 f"Dropped by the nightly loop. {score} {'; '.join(verdict['worse'][:3])}")
                     return f"“{claimed['title']}” scored worse than main and was dropped."
-        with self.session_factory() as session:
-            row = session.get(BuildProposalRow, build_id)
-            assert row is not None
-            row.result = f"{row.result or ''} {review} {score}".strip()[:RESULT_CHARS]
-            session.commit()
-        return f"Built “{claimed['title']}” on {claimed['branch']}. {review} {score}"
+        self._settle(build_id, BUILT, f"{result} {score}")
+        return f"Built “{claimed['title']}” on {claimed['branch']}. {result} {score}"
 
     # ----- evaluate ---------------------------------------------------------------------
 

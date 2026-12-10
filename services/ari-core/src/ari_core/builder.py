@@ -161,11 +161,7 @@ class Builder:
         """
         if is_paused():
             return "paused: `ari resume` first"
-        for stale in session.scalars(select(BuildProposalRow).where(BuildProposalRow.status == BUILDING)):
-            started = stale.built_at or stale.decided_at
-            if started is None or now - _utc(started) > ABANDONED_AFTER:
-                stale.status, stale.result = APPROVED, "The last attempt stopped partway; trying again."
-        session.commit()
+        self.recover_abandoned(session, now=now)
         last = self._state().get("last_built_at")
         if last and now - datetime.fromisoformat(last) < self.every:
             return "waiting: built recently"
@@ -192,6 +188,20 @@ class Builder:
             "instructions": BRIEF.format(branch=branch, title=row.title, why=row.why or "-", brief=row.brief or row.title),
         }
 
+    def recover_abandoned(self, session: Session, *, now: datetime) -> None:
+        """A build left `building` for hours by a session that stopped goes back to approved."""
+        for stale in session.scalars(select(BuildProposalRow).where(BuildProposalRow.status == BUILDING)):
+            started = stale.built_at or stale.decided_at
+            if started is None or now - _utc(started) > ABANDONED_AFTER:
+                stale.status, stale.result = APPROVED, "The last attempt stopped partway; trying again."
+        session.commit()
+
+    def verify(self, worktree: Path, *, summary: str) -> None:
+        """New commits and passing tests, or a BuildError that says which is missing."""
+        if self._git(worktree, "rev-list", "--count", "origin/main..HEAD").strip() == "0":
+            raise BuildError(f"No commits were made. The summary said: {summary}")
+        self._tests(worktree)
+
     def finish(self, session: Session, build_id: UUID, *, summary: str, now: datetime) -> str:
         """Check a claimed build: new commits and passing tests make it built, else stuck."""
         row = session.get(BuildProposalRow, build_id)
@@ -199,9 +209,7 @@ class Builder:
             return "that build isn't being built"
         worktree = self.builds_dir / row.branch.removeprefix("ari/")
         try:
-            if self._git(worktree, "rev-list", "--count", "origin/main..HEAD").strip() == "0":
-                raise BuildError(f"No commits were made. The summary said: {summary}")
-            self._tests(worktree)
+            self.verify(worktree, summary=summary)
         except (BuildError, subprocess.TimeoutExpired) as error:
             row.status, row.result, row.built_at = STUCK, str(error)[:RESULT_CHARS], now
             session.commit()

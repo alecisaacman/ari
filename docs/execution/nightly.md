@@ -15,6 +15,13 @@ until `ari-live connect-builds` turns the builder on.
 | A proposal or a built branch waits on Alec | Nothing new: one thing at a time. |
 | Nothing approved, nothing waiting | **Evaluate.** Claude Code reads `self_evaluation.evidence` and the code, read-only, and proposes the one build that would help most (`config/schemas/build_proposal.json`). |
 
+The agent edits; ARI commits its work (the agent has no git writes) and checks the
+branch itself: new commits and passing tests, or `stuck` with the reason. A run that
+failed is `stuck` even if what it left passes, with its work kept on the branch. Until
+the review and the score are in, the build stays `building`: nothing can ship it and
+the poller doesn't announce it. A build a dead run left `building` for 3 hours goes back
+to approved at the start of the next night.
+
 After a build:
 
 - scored **worse** than main: dropped (`declined`, with the reasons in its result). Alec never sees it as built.
@@ -38,9 +45,11 @@ before. "Ship it" ships a built branch the same way it always has.
 ## When it goes wrong
 
 Every night writes `~/ARI/state/loop/last-night.json` (`python -m ari_core.nightly
-status` prints it). The watchdog texts Alec when the last night failed, or when the
-loop hasn't run for 26 hours (the Mac was off at 11 PM and hasn't woken since, or the
-job isn't loaded).
+status` prints it). The watchdog texts Alec when the last night failed, when the
+loop hasn't run for 26 hours (the Mac was off at 11 PM and hasn't woken since), or when
+it was turned on more than 26 hours ago and has never run (the job isn't loaded, or it
+dies before writing anything). `nightly.py` and `config/schemas/` are guardrails: a
+branch that changes them is never scored, only judged by Alec.
 
 ## What isn't in it yet
 
