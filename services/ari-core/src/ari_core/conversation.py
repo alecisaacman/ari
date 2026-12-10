@@ -148,8 +148,15 @@ def _numbered(number: int, waiting: list[Build], last: str) -> Build | None:
 
 
 # ARI's own texts after which a bare yes, hold or no can only mean a waiting build: the
-# notices that say a plain word on a build still works when the model can't answer.
-BUILD_WORD_NOTICES = ("I can't think right now", "Heads up: Anthropic is rejecting")
+# notices that the model can't answer (dead key, no credits, budget used up), after which
+# a plain word on a build is the only thing that still works. The gateway's daily
+# notices (CREDITS_NOTICE, KEY_NOTICE there) start with the last two.
+BUILD_WORD_NOTICES = (
+    "I can't think right now",
+    "I've used this month's",
+    "Heads up: Anthropic is rejecting",
+    "Heads up: ARI can't use its Anthropic API",
+)
 
 
 def _about_a_build(match: re.Match[str], waiting: list[Any], history: list[dict[str, Any]]) -> bool:

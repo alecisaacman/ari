@@ -282,21 +282,55 @@ class Conductor:
                 outcomes.append(Outcome("-", None, "paused", f"ARI is paused ({reason}); nothing dispatched."))
                 break
             self._refresh_workers()
+            self._recover_stale_runs()
             dispatches, waiting = self._plan(mode=mode, now_override=now_override)
             if not outcomes:
                 outcomes.extend(waiting)
             if not dispatches:
                 break
+            self.write_status()  # the desktop pet shows who is working while they work
             self._run_all(dispatches)
             handed_off = False
             for dispatch in dispatches:
                 outcome = self._settle(dispatch)
                 outcomes.append(outcome)
+                self.write_status()
                 handed_off = handed_off or outcome.status == "handed_off"
             if not handed_off:
                 break
         self.write_status()
         return outcomes
+
+    def _recover_stale_runs(self) -> None:
+        """Put back a task whose run died with the conductor (a crash or a restart).
+
+        A task is marked running when it is dispatched and settled when its agent returns.
+        If the process died in between, the row stays running and holds its agent forever.
+        Its execution lease says whether anyone still works on it: once the lease has
+        expired, the attempt is rotated and the task queued again, with its work kept.
+        """
+        now = self.clock()
+        for row in self._many("select task_id, route_worker from ari_conductor_tasks where status = 'running'", ()):
+            bundle = self.ledger.get_task_bundle(row["task_id"])
+            if bundle is None:
+                continue
+            active = bundle["task"]["active_attempt_id"]
+            attempt = next((item for item in bundle["attempts"] if item["attempt_id"] == active), None)
+            if attempt is None or attempt["ended_at"] is not None or not attempt["lease_expires_at"]:
+                continue
+            expires = datetime.fromisoformat(str(attempt["lease_expires_at"]).replace("Z", "+00:00"))
+            if expires.tzinfo is None:
+                expires = expires.replace(tzinfo=UTC)
+            if expires > now:
+                continue
+            worker = row["route_worker"] or "claude"
+            self.sessions.rotate_attempt(
+                str(active), next_executor_id=f"conductor.{worker}", next_backend_id=f"{worker}-cli",
+                status="lease_expired", reason="The run stopped without settling (ARI restarted or crashed).",
+            )
+            self._set(row["task_id"], status="queued",
+                      note=f"{worker}'s run stopped without finishing (ARI restarted?); its work so far is kept.")
+            self._log("recovered.stale", task_id=row["task_id"], worker=worker)
 
     def _plan(self, *, mode: str, now_override: bool) -> tuple[list[_Dispatch], list[Outcome]]:
         now = self.clock()
@@ -328,7 +362,9 @@ class Conductor:
             available = {worker: self._can_run(worker, now, mode, now_override) and worker not in busy
                          for worker in WORKERS}
             previous = task["route_worker"]
-            if resuming and previous and not task["named_worker"]:
+            if resuming and previous and not task["named_worker"] and not is_review:
+                # A review keeps to rule 3 even on a retry: only the agent that didn't build
+                # the branch may review it, so a review whose reviewer is out waits.
                 # Work in progress continues with the agent that started it, or moves to
                 # the other one when that agent hit its limit (rule 2).
                 if available.get(previous):
@@ -465,16 +501,25 @@ class Conductor:
             until = self.clock() + timedelta(hours=self.config.limit_hours)
             self._set_worker(worker, "limited", until=until, reason=run.limit_message)
             self._checkpoint(dispatch, trigger="worker_limited", summary=f"{worker} hit its plan limit: {run.limit_message}")
-            self.sessions_rotate(dispatch, status="limited", reason=run.limit_message, next_worker=other(worker))
+            # A review waits for its reviewer; it never moves to the agent that built the branch.
+            next_worker = worker if dispatch.review else other(worker)
+            self.sessions_rotate(dispatch, status="limited", reason=run.limit_message, next_worker=next_worker)
             self._set(task_id, status="queued",
                       note=f"{worker} hit its plan limit ({run.limit_message}); its work so far is kept.")
+            if dispatch.review:
+                return Outcome(task_id, worker, "waiting",
+                               f"{worker} hit its plan limit; the review waits for it, since {other(worker)} built the branch.")
             return Outcome(task_id, worker, "handed_off",
                            f"{worker} hit its plan limit; the task goes to {other(worker)} with the work so far.")
 
-        if run.result is None:
+        if run.result is None or run.exit_code != 0 or run.timed_out:
             reason = "it ran out of time" if run.timed_out else (
                 run.stderr_tail.strip().splitlines()[-1] if run.stderr_tail.strip() else f"exit code {run.exit_code}"
             )
+            if run.result is not None and not dispatch.review and self._commit(dispatch, run.result):
+                # It reported a result and then failed: keep its work on the branch for Alec
+                # to look at, but never count it as built.
+                reason += f"; its work so far is kept on {task['branch'] or self._branch(task)}"
             self._checkpoint(dispatch, trigger="worker_failed", summary=f"{worker} failed: {reason}")
             self._finish_ledger(dispatch, status="failed", outcome=f"{worker} failed: {reason}")
             self._set(task_id, status="failed", note=f"{worker} failed: {reason}")
@@ -521,6 +566,7 @@ class Conductor:
         ).stdout.split()
         guarded = [path for path in changed
                    if path.startswith(PROTECTED_PATHS) or path.rsplit("/", 1)[-1] in PROTECTED_NAMES]
+        guarded += _tests_rewritten(worktree, self.config.base_ref)
         if guarded:
             self._set(task_id, status="needs_you",
                       note=f"{note} It changes ARI's guardrails ({', '.join(guarded[:3])}), so it isn't scored: yours to judge.")
@@ -959,6 +1005,30 @@ class _AutoClose:
 
     def __exit__(self, *exc: object) -> None:
         self.connection.close()
+
+
+def _is_test_file(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    return path.startswith("tests/") or "/tests/" in path or (name.startswith("test_") and name.endswith(".py"))
+
+
+def _tests_rewritten(worktree: Path, base_ref: str) -> list[str]:
+    """Test files the branch takes lines out of: an existing test edited or deleted.
+
+    Adding tests is scored as usual. Changing or removing one is not, because the suite
+    is the grader: a branch could weaken the test that catches its own regression and
+    still score "same".
+    """
+    numstat = subprocess.run(
+        ["git", "-C", str(worktree), "diff", "--numstat", f"{base_ref}...HEAD"],
+        capture_output=True, text=True, check=False,
+    ).stdout
+    rewritten = []
+    for line in numstat.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3 and _is_test_file(parts[2]) and parts[1] not in ("0", "-"):
+            rewritten.append(parts[2])
+    return rewritten
 
 
 def work_key(repo: Path, objective: str, target_paths: Sequence[str]) -> str:

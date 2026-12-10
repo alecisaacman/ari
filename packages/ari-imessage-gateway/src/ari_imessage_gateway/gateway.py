@@ -69,6 +69,18 @@ STORY_UNTIL = (23, 59)
 # How Anthropic says ARI can't spend: no credits left, or Alec's monthly spend limit reached.
 CREDITS_GONE = ("credit balance is too low", "reached your specified api usage limits")
 KEY_GONE = ("rejected ari's api key", "invalid x-api-key", "authentication_error")
+# The daily notices; a plain "yes", "hold" or "no" right after one still decides a build.
+CREDITS_NOTICE = (
+    "Heads up: ARI can't use its Anthropic API right now (credits used up, or this month's spend "
+    "limit reached), so I can't write reviews or answer anything that needs a model until that's "
+    "sorted at console.anthropic.com. Builds and my nightly self-review run on your Claude plan and "
+    "keep going. Nothing is lost."
+)
+KEY_NOTICE = (
+    "Heads up: Anthropic is rejecting ARI's API key, so reviews and my replies are off until "
+    "ANTHROPIC_API_KEY in ~/ARI/ari.env is replaced with a working key. Builds run on your Claude "
+    "plan and keep going, and a plain “yes”, “hold”, “no” or “ship it” still works."
+)
 # How long a poll waits for a fresh dump it asked for.
 DUMP_REFRESH_WAIT_SECONDS = 5.0
 # GET DONE is read through the EventKit helper, so ARI looks once a minute, not every poll.
@@ -398,12 +410,7 @@ class ImessageGateway:
         if self._told_credits_today(local):
             return history
         (self.settings.state_dir / "last-credits-notice").write_text(local.date().isoformat())
-        body = (
-            "Heads up: ARI can't use its Anthropic API right now (credits used up, or this month's spend "
-            "limit reached), so I can't write reviews or answer anything that needs a model until that's "
-            "sorted at console.anthropic.com. Builds and my nightly self-review run on your Claude plan and "
-            "keep going. Nothing is lost."
-        )
+        body = CREDITS_NOTICE
         if not self._send(self.settings.reply_to or "", body, report):
             return history
         return [*history, {"role": "assistant", "content": [{"type": "text", "text": body}]}] if history else history
@@ -413,11 +420,7 @@ class ImessageGateway:
         if self._told_key_today(local):
             return history
         (self.settings.state_dir / "last-key-notice").write_text(local.date().isoformat())
-        body = (
-            "Heads up: Anthropic is rejecting ARI's API key, so reviews and my replies are off until "
-            "ANTHROPIC_API_KEY in ~/ARI/ari.env is replaced with a working key. Builds run on your Claude "
-            "plan and keep going, and a plain “yes”, “hold”, “no” or “ship it” still works."
-        )
+        body = KEY_NOTICE
         if not self._send(self.settings.reply_to or "", body, report):
             return history
         return [*history, {"role": "assistant", "content": [{"type": "text", "text": body}]}] if history else history

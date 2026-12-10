@@ -72,8 +72,8 @@ def score_ref(repo: Path, ref: str, cases: list[dict[str, Any]], *, run_tests: b
 
 def _run_tests(worktree: Path, junit: Path, card: Card) -> None:
     try:
-        subprocess.run([*test_command(), f"--junitxml={junit}"], cwd=worktree, capture_output=True,
-                       text=True, timeout=TEST_TIMEOUT_SECONDS, check=False)
+        done = subprocess.run([*test_command(), f"--junitxml={junit}"], cwd=worktree, capture_output=True,
+                              text=True, timeout=TEST_TIMEOUT_SECONDS, check=False)
     except subprocess.TimeoutExpired:
         card.tests_error = "the tests ran out of time"
         return
@@ -87,6 +87,13 @@ def _run_tests(worktree: Path, junit: Path, card: Card) -> None:
         elif case.find("skipped") is None:
             card.tests_passed += 1
             card.tests_passed_names.append(name)
+    # pytest exits 1 when tests fail and 5 when there are none. Any other failure, or a 1
+    # with no failing test (a
+    # session hook like the protected-state guard in tests/conftest.py failed the run),
+    # is something the per-test comparison can't see, so the version can't be scored.
+    if done.returncode not in (0, 1, 5) or (done.returncode == 1 and not card.tests_failed):
+        tail = (done.stdout.strip().splitlines() or [""])[-1][:200]
+        card.tests_error = f"the test run failed outside any test (exit {done.returncode}): {tail}"
 
 
 def _replay(worktree: Path, cases: list[dict[str, Any]], scratch: Path, card: Card) -> None:

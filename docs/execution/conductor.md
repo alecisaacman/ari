@@ -23,6 +23,15 @@ ledger. The routing decision is in [ADR 0002](../adr/0002-provider-routing.md).
 review task goes `queued` → `running` → `done` and notes the verdict on the
 built task.
 
+- A review only ever goes to the agent that didn't build the branch, including on a
+  retry: when that agent hits its plan limit, the review waits for it.
+- A run that reports a result but then exits with an error or times out is `failed`,
+  never `built`; any work it did is kept on the branch.
+- A task left `running` by a crash or restart goes back to `queued` once its execution
+  lease expires, with its work kept.
+- The status file the desktop pet reads is written when agents start and as each one
+  finishes, so it shows who is working while they work.
+
 ## Settings
 
 | Variable | Default |
