@@ -31,13 +31,13 @@ def test_with_a_replicate_token_narration_runs_there(studio) -> None:
 
 
 def test_spend_is_counted_at_the_dearest_rate_and_the_cap_stops_the_studio(studio, monkeypatch) -> None:
-    now = datetime(2026, 11, 5, tzinfo=UTC)
+    now = datetime.now(tz=UTC)  # _check_budget reads the real month, so the spend must land in it
     studio._record_spend(1000, now=now)  # 1000 GPU seconds
     assert studio.spent_this_month(now) == pytest.approx(1.4)
     monkeypatch.setenv("ARI_STUDIO_MONTHLY_USD", "1.40")
     with pytest.raises(studio.OverBudget, match="stopped"):
         studio._check_budget()
-    assert studio.spent_this_month(datetime(2026, 12, 1, tzinfo=UTC)) == 0  # a new month starts fresh
+    assert studio.spent_this_month(datetime(now.year + 1, now.month, 1, tzinfo=UTC)) == 0  # another month starts fresh
 
 
 def test_each_line_is_narrated_downloaded_and_billed(studio, monkeypatch, tmp_path: Path) -> None:
