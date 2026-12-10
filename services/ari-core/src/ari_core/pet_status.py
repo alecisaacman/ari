@@ -69,6 +69,28 @@ def build_pet_status(
         "spend": f"${spend.spent_usd:.2f} of ${spend.budget_usd:.0f} this month",
         "needsYou": int(pending_alerts or 0) + waiting_for_approval,
         "latest": latest,
+        "coordination": read_coordination(),
+    }
+
+
+def read_coordination() -> dict[str, Any] | None:
+    """Which agent holds which task, from the conductor's own status file.
+
+    The conductor writes ~/ARI/state/conductor-status.json on every change, so the pet
+    shows the agents' work without the poller reading the conductor's database.
+    """
+    path = ari_home() / "state" / "conductor-status.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return {
+        "claude": data.get("claude"),
+        "codex": data.get("codex"),
+        "paused": bool(data.get("paused")),
+        "line": data.get("line"),
     }
 
 

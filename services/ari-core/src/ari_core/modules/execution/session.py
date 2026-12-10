@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from ...core import pause as _pause
 from ...core.paths import DB_PATH
 from .contracts import (
     AttemptLifecycleState,
@@ -24,6 +25,7 @@ from .contracts import (
 from .ledger import ExecutionLedger, _json, sanitize_payload
 
 Clock = Callable[[], datetime]
+PauseStateReader = Callable[[], dict[str, Any]]
 
 _TERMINAL_ATTEMPT_STATES = {
     AttemptLifecycleState.SUCCEEDED,
@@ -35,10 +37,18 @@ _TERMINAL_ATTEMPT_STATES = {
 class ExecutionSessionManager:
     """ARI-owned worker leases and recovery preparation for the current backend."""
 
-    def __init__(self, db_path: Path = DB_PATH, *, clock: Clock | None = None) -> None:
+    def __init__(
+        self,
+        db_path: Path = DB_PATH,
+        *,
+        clock: Clock | None = None,
+        pause_state_reader: PauseStateReader | None = None,
+    ) -> None:
         self.ledger = ExecutionLedger(db_path)
         self.db_path = db_path
         self.clock = clock or (lambda: datetime.now(UTC))
+        # Read at call time, so `ari pause` takes effect without a restart.
+        self.pause_state_reader = pause_state_reader or (lambda: _pause.get_pause_state())
 
     def acquire_lease(
         self,
@@ -51,6 +61,7 @@ class ExecutionSessionManager:
     ) -> WorkerSession:
         if lease_seconds < 1:
             raise ValueError("lease_seconds must be positive.")
+        self._ensure_not_globally_paused()
         now = self._now()
         expires = now + timedelta(seconds=lease_seconds)
         session_id = f"session-{uuid4()}"
@@ -434,6 +445,7 @@ class ExecutionSessionManager:
         """
         if lease_seconds < 1:
             raise ValueError("lease_seconds must be positive.")
+        self._ensure_not_globally_paused()
         now = self._now()
         expires = now + timedelta(seconds=lease_seconds)
         worker_attempt_id = f"attempt-{uuid4()}"
@@ -678,6 +690,89 @@ class ExecutionSessionManager:
         )
         assert stored is not None
         return stored
+
+    def rotate_attempt(
+        self,
+        attempt_id: str,
+        *,
+        next_executor_id: str,
+        next_backend_id: str,
+        status: str,
+        reason: str,
+        details: dict[str, Any] | None = None,
+    ) -> str:
+        """Close the task's active attempt and open the next one from the same checkpoint.
+
+        Used when work moves between workers (one agent hit its plan limit, or `ari pause`
+        stopped a run): the next attempt continues from the canonical checkpoint instead
+        of restarting the task. The new attempt waits for a worker lease.
+        """
+        now = self._now()
+        next_attempt_id = f"attempt-{uuid4()}"
+        with self.ledger._transaction() as connection:
+            attempt = self._require_attempt_by_id(connection, attempt_id)
+            task = self._require_task(connection, str(attempt["task_id"]))
+            if task["active_attempt_id"] != attempt_id:
+                raise ValueError("Only the task's active attempt can be rotated.")
+            if attempt["ended_at"] is not None:
+                raise ValueError("A terminal attempt cannot be rotated.")
+            connection.execute(
+                """
+                update ari_execution_attempts
+                set status = ?, lifecycle_state = ?, ended_at = ?, failure_json = ?,
+                    replacement_attempt_id = ?, lease_expires_at = ?
+                where attempt_id = ?
+                """,
+                (
+                    status,
+                    AttemptLifecycleState.CANCELLED,
+                    _iso(now),
+                    _json(sanitize_payload({"reason": reason, **(details or {})})),
+                    next_attempt_id,
+                    _iso(now),
+                    attempt_id,
+                ),
+            )
+            self.ledger._insert_attempt(
+                connection,
+                attempt_id=next_attempt_id,
+                task_id=str(task["task_id"]),
+                executor_id=next_executor_id,
+                backend_id=next_backend_id,
+                model_ref=None,
+                continuation_checkpoint_id=task["latest_checkpoint_id"],
+                provenance={"rotated_from": attempt_id, "reason": reason},
+                now=_iso(now),
+            )
+            connection.execute(
+                "update ari_execution_attempts set prior_attempt_id = ? where attempt_id = ?",
+                (attempt_id, next_attempt_id),
+            )
+            connection.execute(
+                """
+                update ari_execution_tasks
+                set lifecycle_state = ?, active_attempt_id = ?, updated_at = ?,
+                    row_version = row_version + 1
+                where task_id = ?
+                """,
+                (TaskLifecycleState.WAITING_FOR_WORKER, next_attempt_id, _iso(now), task["task_id"]),
+            )
+            self._insert_event(
+                connection,
+                task_id=str(task["task_id"]),
+                attempt_id=next_attempt_id,
+                event_type="worker.rotated",
+                payload={
+                    "from_attempt_id": attempt_id,
+                    "to_attempt_id": next_attempt_id,
+                    "next_executor_id": next_executor_id,
+                    "status": status,
+                    "reason": reason,
+                },
+                provenance={"authority": "ari", "operation": "worker_rotation"},
+                now=now,
+            )
+        return next_attempt_id
 
     def set_task_lifecycle(
         self,
@@ -929,6 +1024,15 @@ class ExecutionSessionManager:
         if attempt is None:
             raise ValueError(f"Execution attempt {attempt_id} does not exist.")
         return attempt
+
+    def _ensure_not_globally_paused(self) -> None:
+        """`ari pause` stops new worker leases and handoffs, not just one task."""
+        state = self.pause_state_reader()
+        if bool(state.get("paused")):
+            reason = state.get("reason") or "no reason given"
+            raise ValueError(
+                f"ARI is paused ({reason}). No worker can take a task until `ari resume`."
+            )
 
     @staticmethod
     def _ensure_task_can_receive_worker(task: sqlite3.Row) -> None:
