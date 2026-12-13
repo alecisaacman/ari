@@ -37,7 +37,8 @@ before. "Ship it" ships a built branch the same way it always has.
   at noon, so a retry after midnight counts against the same night. A normal night is
   one or two runs: build plus review, or one evaluation.
 - Both agents use their plan logins. `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
-  `OPENAI_API_KEY` and `CODEX_API_KEY` are removed from the loop's own process and from
+  `OPENAI_API_KEY`, `CODEX_API_KEY` and `CLAUDE_CONFIG_DIR` (which points Claude Code
+  at a different login) are removed from the loop's own process and from
   every agent it starts; `--bare` (which bills the API) is refused.
 - A plan limit puts the build back for the next night. Codex at its limit leaves the
   branch built, marked "Codex review: not run".

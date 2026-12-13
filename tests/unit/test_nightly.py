@@ -231,6 +231,16 @@ def test_the_loop_process_never_holds_an_api_key(tmp_path, monkeypatch, capsys) 
     assert "ANTHROPIC_API_KEY" not in os.environ and "OPENAI_API_KEY" not in os.environ
 
 
+def test_the_loop_process_never_keeps_another_claude_login(tmp_path, monkeypatch) -> None:
+    # A shell set up for API billing through CLAUDE_CONFIG_DIR must not pass it to the loop.
+    monkeypatch.setenv("ARI_HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "api-login"))
+    import os
+
+    assert nightly.main(["status"]) == 0
+    assert "CLAUDE_CONFIG_DIR" not in os.environ
+
+
 
 # ----- Codex review of PR 12 ---------------------------------------------------------------
 

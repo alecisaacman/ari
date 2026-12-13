@@ -154,6 +154,14 @@ def test_the_builders_claude_session_uses_alecs_plan_not_api_credits(tmp_path: P
     assert env["HOME"] == str(Path.home())  # the plan login is found through HOME
 
 
+def test_the_builders_claude_session_never_gets_another_claude_login(monkeypatch) -> None:
+    from ari_core.builder import claude_env
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/somewhere/api-login")
+
+    assert "CLAUDE_CONFIG_DIR" not in claude_env()
+
+
 def test_the_builder_hands_claude_the_plan_environment(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api-test")
     shell = FakeShell()

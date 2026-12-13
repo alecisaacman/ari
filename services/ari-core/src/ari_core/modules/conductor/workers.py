@@ -24,8 +24,11 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-# Keys that make either CLI bill an API account instead of Alec's plan.
-API_BILLING_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY")
+# Variables that make either CLI bill an API account instead of Alec's plan: the keys, and
+# CLAUDE_CONFIG_DIR, which points Claude Code at a different login than the plan's.
+API_BILLING_KEYS = (
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "CLAUDE_CONFIG_DIR",
+)
 USER_BIN = Path.home() / ".local" / "bin"
 
 # Read and edit inside the worktree and run the tests. ARI commits, so git writes are not
