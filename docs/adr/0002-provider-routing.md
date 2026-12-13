@@ -17,8 +17,9 @@ takes each task, without either agent's session becoming the record of the work.
    capacity and usage.
 2. Agents run headless and are supervised by ARI: `claude -p --output-format json`
    and `codex exec --json`, each in its own git worktree on branch `coord/<id>`,
-   with a strict JSON result schema. API-key variables are removed from their
-   environment and `--bare` is refused, so a run can only use the plan login.
+   with a strict JSON result schema. API-key variables and `CLAUDE_CONFIG_DIR` are
+   removed from their environment and `--bare` is refused, so a run can only use the
+   plan login.
 3. Routing is deterministic and recorded with every dispatch, first match wins:
    1. A task that names an agent (`claude: ...`, `codex: ...`) goes to it.
    2. If only one agent can take work, it goes there (reviews excepted).

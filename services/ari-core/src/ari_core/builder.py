@@ -104,7 +104,9 @@ def _run(
 
 # Keys that make Claude Code bill the Anthropic API instead of Alec's Claude plan.
 # ARI's brain needs ANTHROPIC_API_KEY (loaded from ari.env); the builder must not pass it on.
-API_BILLING_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+# CLAUDE_CONFIG_DIR points Claude Code at another login altogether (one signed in with an
+# API key, say), so it goes too: the session must find the plan login in its default place.
+API_BILLING_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CONFIG_DIR")
 USER_BIN = Path.home() / ".local" / "bin"
 
 

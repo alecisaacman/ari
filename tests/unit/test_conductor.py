@@ -130,6 +130,38 @@ def test_agents_never_get_api_keys() -> None:
     assert env["HOME"] == "/h"
 
 
+def test_agents_never_get_another_claude_login() -> None:
+    # CLAUDE_CONFIG_DIR points Claude Code at a login other than the plan's default one.
+    env = plan_env({"CLAUDE_CONFIG_DIR": "/somewhere/api-login", "PATH": "/usr/bin", "HOME": "/h"})
+    assert "CLAUDE_CONFIG_DIR" not in env and env["HOME"] == "/h"
+
+
+@pytest.mark.parametrize("worker", ["claude", "codex"])
+def test_a_started_agent_sees_no_key_and_no_other_login(tmp_path: Path, worker: str) -> None:
+    # A stand-in for the real CLI that writes down the environment it was started with.
+    seen = tmp_path / "seen-env"
+    agent = tmp_path / "agent"
+    agent.write_text('#!/bin/sh\nenv > "$SEEN_ENV"\n', encoding="utf-8")
+    agent.chmod(0o755)
+    schema = tmp_path / "schema.json"
+    schema.write_text("{}", encoding="utf-8")
+
+    run_worker(
+        worker, mode="real", prompt="hi", worktree=tmp_path, review=True, schema_path=schema,
+        claude_executable=str(agent), codex_executable=str(agent), poll_seconds=0.05,
+        environ={
+            "PATH": "/usr/bin:/bin", "HOME": "/h", "SEEN_ENV": str(seen),
+            "CLAUDE_CONFIG_DIR": "/somewhere/api-login", "ANTHROPIC_API_KEY": "a",
+            "ANTHROPIC_AUTH_TOKEN": "b", "OPENAI_API_KEY": "c", "CODEX_API_KEY": "d",
+        },
+    )
+
+    names = {line.partition("=")[0] for line in seen.read_text(encoding="utf-8").splitlines()}
+    assert "HOME" in names  # the plan login is found through HOME
+    assert not names & {"CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+                        "OPENAI_API_KEY", "CODEX_API_KEY"}
+
+
 def test_bare_mode_is_refused(tmp_path: Path) -> None:
     command = claude_command("claude", "hi", review=False, schema=None)
     assert "--bare" not in command and "-p" in command
