@@ -298,3 +298,19 @@ def test_the_nightly_loop_itself_is_a_guardrail() -> None:
 
     assert "services/ari-core/src/ari_core/nightly.py".startswith(PROTECTED_PATHS)
     assert "config/schemas/build_proposal.json".startswith(PROTECTED_PATHS)
+
+
+def test_each_night_goes_into_aris_own_record_and_onto_the_growth_page(tmp_path) -> None:
+    from ari_core import self_record
+    from ari_core.modules.self_documentation.demos import growth_view
+
+    loop, factory, build_id = _loop(tmp_path, Agents())
+    night = loop.run()
+    events_file = tmp_path / "home" / "logs" / self_record.EVENTS_FILE
+
+    (event,) = self_record.events_since(NOW - timedelta(days=1), path=events_file)
+    assert (event["kind"], event["step"], event["failed"]) == ("night", "build", False)
+    assert event["detail"] == night.outcome[:500] and event["runs"] == {"claude": 1, "codex": 1}
+    assert event["night"] == loop._night_of(NOW)
+    (day,) = growth_view(root=tmp_path / "demos", events_file=events_file)["days"]
+    assert day["night"] == loop._night_of(NOW) and "Retry the night review" in day["outcome"]

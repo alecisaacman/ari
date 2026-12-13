@@ -1358,6 +1358,11 @@ body:has(.login-shell) {
   color: var(--hot);
 }
 
+/* "Build days" and "Demos", the two lists on the Growth page. */
+.growth-section {
+  margin: 28px 0 12px;
+}
+
 .growth-title {
   margin-top: 10px;
   font-family: var(--display);

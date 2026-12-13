@@ -57,4 +57,7 @@ branch that changes them is never scored, only judged by Alec.
   instead of moving to Codex. The conductor already does that handoff; moving builds
   onto it is the next step.
 - The local model's part (summaries and the night's own record for the
-  self-documentation machine) arrives with the model seam.
+  self-documentation machine) has started: each night's record goes into ARI's own
+  record of its day, which the local model writes, and the nights that worked on a
+  build show on the hub's Growth page ([self-review.md](../self-review.md#build-days)).
+  Summaries of the build itself still arrive with the model seam.

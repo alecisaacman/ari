@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import type { DemoRun, Growth as GrowthView } from "@/src/core/ari-spine/brain-bridge";
+import type { BuildDay, DemoRun, Growth as GrowthView } from "@/src/core/ari-spine/brain-bridge";
 
 type Frame = { at: number; text: string };
 
@@ -28,8 +28,37 @@ function when(iso: string): string {
     : date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
-// Growth: every demo ARI ran of its own features, newest first, with a replay of each.
+const AGENTS: Record<string, string> = { claude: "Claude Code", codex: "Codex" };
+
+// "2026-12-12" is the night's own date; shown without shifting it by the time zone.
+function night(date: string): string {
+  const parsed = new Date(`${date}T12:00:00`);
+  return Number.isNaN(parsed.getTime())
+    ? date
+    : parsed.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+}
+
+// One night the loop worked on a build: what it recorded, and which agents ran.
+function BuildDayCard({ day }: { day: BuildDay }) {
+  const agents = Object.entries(day.runs)
+    .map(([name, count]) => `${AGENTS[name] ?? name} ${count}`)
+    .join(", ");
+  return (
+    <li className={`content-card growth-card ${day.failed ? "is-failed" : "is-passed"}`}>
+      <div className="content-meta">
+        <span className={`growth-result ${day.failed ? "is-failed" : "is-passed"}`}>{day.failed ? "Failed" : "Build night"}</span>
+        <span className="content-date">{night(day.night)}</span>
+        {agents ? <span className="content-date">Runs: {agents}</span> : null}
+      </div>
+      <p className="growth-feature">{day.outcome || "The loop recorded nothing for this night."}</p>
+    </li>
+  );
+}
+
+// Growth: the nights ARI worked on a build, then every demo ARI ran of its own features,
+// newest first, with a replay of each.
 export function Growth({ growth }: { growth: GrowthView }) {
+  const days = growth.days ?? [];
   return (
     <div className="content">
       <header className="content-head">
@@ -40,6 +69,21 @@ export function Growth({ growth }: { growth: GrowthView }) {
           {growth.total > 0 ? ` ${growth.passed} of ${growth.total} demos held up.` : ""}
         </p>
       </header>
+      <h2 className="content-kicker growth-section">Build days</h2>
+      {days.length === 0 ? (
+        <section className="hub-panel">
+          <p className="hub-quiet">
+            No build nights yet. The self-improvement loop adds one each night it builds something you approved.
+          </p>
+        </section>
+      ) : (
+        <ul className="content-list">
+          {days.map((day) => (
+            <BuildDayCard key={day.night} day={day} />
+          ))}
+        </ul>
+      )}
+      <h2 className="content-kicker growth-section">Demos</h2>
       {growth.runs.length === 0 ? (
         <section className="hub-panel">
           <p className="hub-quiet">No demos yet. ARI runs its first one tonight after 10:30 PM.</p>

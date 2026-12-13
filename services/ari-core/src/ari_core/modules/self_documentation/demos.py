@@ -170,12 +170,18 @@ def due(catalog: list[Demo], *, root: Path | None = None) -> list[Demo]:
     return [demo for demo in catalog if (demo.id, demo.version) not in done]
 
 
-def growth_view(*, root: Path | None = None) -> dict[str, Any]:
-    """The Growth page: every demo run, newest first, without the long transcript."""
+def growth_view(*, root: Path | None = None, events_file: Path | None = None) -> dict[str, Any]:
+    """The Growth page: the nights the loop worked on a build, and every demo run,
+    newest first, without the long transcript."""
+    from ari_core.self_record import build_days
+
     items = []
     for run in runs(root=root):
         items.append({key: value for key, value in run.items() if key != "transcript"})
-    return {"runs": items, "passed": sum(1 for run in items if run.get("passed")), "total": len(items)}
+    return {
+        "runs": items, "passed": sum(1 for run in items if run.get("passed")), "total": len(items),
+        "days": build_days(path=events_file),
+    }
 
 
 def read_cast(demo_id: str, cast_file: str, *, root: Path | None = None) -> str | None:

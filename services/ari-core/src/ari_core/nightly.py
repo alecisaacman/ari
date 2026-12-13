@@ -157,7 +157,15 @@ class Loop:
             night.error = f"{type(error).__name__}: {error}"[:500]
         night.finished_at = self.clock().isoformat()
         self._save(night, now)
+        self._record(night, now)
         return night
+
+    def _record(self, night: Night, now: datetime) -> None:
+        """Tonight's record also goes into ARI's own record of its day, and from there onto
+        the Growth page. It never raises: a missed line must not fail the night."""
+        from ari_core.self_record import EVENTS_FILE, note_night
+
+        note_night(asdict(night), night_of=self._night_of(now), path=self.settings.home / "logs" / EVENTS_FILE)
 
     def _step(self, night: Night, now: datetime) -> tuple[str, str]:
         if is_paused():
