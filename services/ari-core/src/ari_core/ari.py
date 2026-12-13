@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from .brain_cli import (
+    handle_api_growth,
     handle_api_brain_message,
     handle_api_brain_panel,
     handle_api_content_edit,
@@ -1898,6 +1899,10 @@ def _add_api_parsers(subparsers: argparse._SubParsersAction) -> None:
         "--json", dest="as_json", action="store_true", help="Render JSON output."
     )
 
+    growth_parser = api_subparsers.add_parser("growth", help="ARI's demos of its own features.")
+    growth_parser.add_argument("--json", dest="as_json", action="store_true", help="Render JSON output.")
+    growth_parser.add_argument("--cast", nargs=2, metavar=("DEMO_ID", "CAST_FILE"), help="Print one recording.")
+
     content_parser = api_subparsers.add_parser("content", help="ARI's content library.")
     content_subparsers = content_parser.add_subparsers(dest="api_content_command", required=True)
     content_list_parser = content_subparsers.add_parser("list", help="Every item and its status.")
@@ -2871,6 +2876,8 @@ def main(argv: list[str] | None = None, db_path: Path = DB_PATH) -> int:
             return handle_api_brain_panel(args, db_path=db_path)
         if args.api_command == "brain" and args.api_brain_command == "message":
             return handle_api_brain_message(args, db_path=db_path)
+        if args.api_command == "growth":
+            return handle_api_growth(args)
         if args.api_command == "content" and args.api_content_command == "list":
             return handle_api_content_list(args, db_path=db_path)
         if args.api_command == "content" and args.api_content_command == "status":

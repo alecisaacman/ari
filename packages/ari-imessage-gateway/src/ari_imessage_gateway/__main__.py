@@ -19,6 +19,7 @@ from ari_core.mac import MacDesk
 from ari_core.core.env import ari_home, load_local_env
 from ari_core.core.pause import get_pause_state
 from ari_core.pet_status import status_path
+from ari_core.modules.self_documentation.demos import run_due_demos
 from ari_core.self_record import keep_daily_record
 from ari_core.self_review import write_with_model
 from ari_memory import DatabaseSettings, create_engine, create_session_factory
@@ -91,6 +92,7 @@ def _gateway(settings: ImessageSettings, *, dry_run: bool) -> ImessageGateway:
         refresh_dump=None if dry_run else _refresh_dump,
         story_writer=build_story.write_with_model,
         record_keeper=keep_daily_record,
+        demo_runner=lambda now: run_due_demos(now=now),
     )
 
 

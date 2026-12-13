@@ -174,3 +174,28 @@ day can't be marked ready to post until it has a video; that step stays mine. A
 floating-head narrator (an open-source lip-sync model) is the next layer, once the base
 video is right.
 
+
+## Demos: ARI shows what it can do
+
+Self-documentation is ARI reviewing itself while it is built and used, and showing it.
+A daily record says what happened; a demo proves it. Each feature worth showing has a
+demo in `modules/self_documentation/demo_catalog.py`: a short script that runs the
+real feature, records what ARI showed, and checks each step held up
+(`modules/self_documentation/demos.py`).
+
+The first demo is "ARI answers when Claude is down". It sends one message three times:
+with the plan up, with the plan off so the local model answers (and says it's the
+backup), and with both off so ARI says plainly it couldn't answer. The staged outages
+are muted, so they don't reach the daily record or the watchdog, and no tool in a demo
+can act on anything.
+
+After 10:30 PM the iMessage poll runs every demo that hasn't run at its current version,
+once a night. A demo runs again when its version goes up, which is how a changed
+feature gets shown again. Each run keeps a JSON record and an asciicast recording in
+`~/ARI/demos/<demo id>/`; the local model writes a one-line caption from the real
+output, and when it is off ARI's code writes a plain one. Only a failed demo texts me,
+through the watchdog. The hub shows every run on its own page, /growth (creator only):
+held up or failed, each step, the caption, and a replay of the recording at its real
+timing. `python -m ari_core.modules.self_documentation.demos run <id>` runs one now;
+`list` shows the catalog and `due` what would run tonight. `ari api growth --json`
+gives the page's data.

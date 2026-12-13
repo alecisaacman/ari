@@ -1341,3 +1341,100 @@ body:has(.login-shell) {
     animation: none;
   }
 }
+
+/* Growth: ARI's demos of its own features. */
+.growth-result {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--tile-2);
+  font-weight: 600;
+}
+
+.growth-result.is-passed {
+  color: var(--good);
+}
+
+.growth-result.is-failed {
+  color: var(--hot);
+}
+
+.growth-title {
+  margin-top: 10px;
+  font-family: var(--display);
+  font-size: 19px;
+  font-weight: 500;
+}
+
+.growth-feature,
+.growth-caption {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.growth-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 14px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.growth-steps li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.growth-steps li.is-passed::marker {
+  color: var(--good);
+}
+
+.growth-steps li.is-failed::marker {
+  color: var(--hot);
+}
+
+.growth-steps span {
+  color: var(--muted);
+}
+
+.growth-why {
+  color: var(--hot);
+  font-size: 13px;
+}
+
+.growth-replay {
+  margin-top: 14px;
+}
+
+.growth-replay button {
+  padding: 6px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--tile-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.growth-replay button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.growth-screen {
+  min-height: 120px;
+  max-height: 360px;
+  margin-top: 10px;
+  padding: 14px 16px;
+  overflow: auto;
+  border-radius: 12px;
+  background: #08090b;
+  color: var(--text);
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+}

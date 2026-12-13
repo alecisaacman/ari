@@ -1465,6 +1465,50 @@ def test_aris_own_record_is_kept_once_a_night_and_sends_nothing(settings, sessio
     assert len(kept) == 1 and len(messages.sent) == sent_before
 
 
+class _DemoResult:
+    def __init__(self, demo_id: str, passed: bool) -> None:
+        self.demo_id, self.version, self.passed = demo_id, 1, passed
+
+    def failure_text(self) -> str:
+        return f'The demo of "{self.demo_id}" failed.'
+
+
+def test_demos_run_once_a_night_and_only_a_failure_is_reported(settings, session_factory) -> None:
+    ran: list[datetime] = []
+    today = datetime(2026, 12, 10, 21, 0).astimezone()
+    clock = {"now": today}
+    gateway = make_gateway(settings, session_factory, messages=FakeMessages(), now=lambda: clock["now"])
+
+    def runner(now: datetime) -> list[_DemoResult]:
+        ran.append(now)
+        return [_DemoResult("held-up", True), _DemoResult("broke", False)]
+
+    gateway.demo_runner = runner
+    seed(gateway, settings)
+    gateway.poll_once()
+    assert ran == []  # before 10:30 PM
+    clock["now"] = today.replace(hour=22, minute=40)
+    first = gateway.poll_once()
+    second = gateway.poll_once()
+    assert len(ran) == 1
+    keys = [problem.key for problem in first.problems]
+    assert "demo-broke-1" in keys and "demo-held-up-1" not in keys
+    assert not any(problem.key.startswith("demo") for problem in second.problems)
+
+
+def test_a_demo_runner_that_breaks_is_reported_not_fatal(settings, session_factory) -> None:
+    clock = {"now": datetime(2026, 12, 10, 22, 40).astimezone()}
+    gateway = make_gateway(settings, session_factory, messages=FakeMessages(), now=lambda: clock["now"])
+
+    def runner(now: datetime) -> list[_DemoResult]:
+        raise RuntimeError("no demos folder")
+
+    gateway.demo_runner = runner
+    seed(gateway, settings)
+    report = gateway.poll_once()
+    assert any(problem.key.startswith("demos-") for problem in report.problems)
+
+
 def test_an_exhausted_api_budget_doesnt_stop_the_plan(settings, session_factory, monkeypatch) -> None:
     monkeypatch.delenv("ARI_BRAIN_PROVIDER", raising=False)
     spend(session_factory, "claude-sonnet-5-5", 1_000_000)  # $10.00

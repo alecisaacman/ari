@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import argparse
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -37,8 +39,24 @@ def events_path() -> Path:
     return core_paths.LOGS_DIR / EVENTS_FILE
 
 
+# A demo turns parts of ARI off on purpose; those failures aren't ARI's day.
+_muted: ContextVar[bool] = ContextVar("ari_events_muted", default=False)
+
+
+@contextmanager
+def muted() -> Iterator[None]:
+    """No events are logged inside this block (demos staging a failure)."""
+    token = _muted.set(True)
+    try:
+        yield
+    finally:
+        _muted.reset(token)
+
+
 def note_event(kind: str, detail: str, *, now: datetime | None = None, path: Path | None = None) -> None:
     """Add one line to ARI's event log. Never raises: a log must not break a reply."""
+    if _muted.get():
+        return
     entry = {"at": (now or datetime.now(tz=UTC)).isoformat(), "kind": kind, "detail": detail[:500]}
     target = path or events_path()
     try:

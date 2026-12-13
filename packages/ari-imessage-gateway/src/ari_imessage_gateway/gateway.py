@@ -157,7 +157,10 @@ class ImessageGateway:
         mail: EmailDesk | None = None,
         story_writer: StoryWriter | None = None,
         record_keeper: Callable[[Session, datetime], Any] | None = None,
+        demo_runner: Callable[[datetime], list[Any]] | None = None,
     ) -> None:
+        # Runs ARI's demos of its own new features (self_documentation.demos); None: off.
+        self.demo_runner = demo_runner
         self.settings = settings
         # Writes ARI's own daily record (ari_core.self_record); None leaves it off (tests).
         self.record_keeper = record_keeper
@@ -242,6 +245,7 @@ class ImessageGateway:
             history = self._notice_get_done(history, report)
             history = self._announce_builds(history, report)
             history = self._send_story(history, report)
+            self._run_demos(report)
             self._keep_record(report)
             history = self._watch(history, report)
             self._save(cursor, history)
@@ -563,6 +567,35 @@ class ImessageGateway:
             return history
         report.stories_sent += 1
         return [*history, {"role": "assistant", "content": [{"type": "text", "text": body}]}] if history else history
+
+    def _run_demos(self, report: PollReport) -> None:
+        """Once a night, ARI demos any feature it hasn't shown yet. Only a failure is texted."""
+        if self.demo_runner is None or self.dry_run or get_pause_state()["paused"]:
+            return
+        local = self.now().astimezone()
+        if not RECORD_FROM <= (local.hour, local.minute) <= STORY_UNTIL:
+            return
+        marker = self.settings.state_dir / "last-demos"
+        try:
+            if marker.read_text().strip() == local.date().isoformat():
+                return
+        except OSError:
+            pass
+        marker.write_text(local.date().isoformat())  # once a night, even if a demo breaks
+        try:
+            results = self.demo_runner(self.now())
+        except Exception as error:  # noqa: BLE001 - reported, never fatal
+            results = []
+            report.problem(Problem(
+                key=f"demos-{local.date().isoformat()}",
+                text=f"ARI's demos didn't run tonight ({type(error).__name__}: {error}).",
+                lasting=False,
+            ))
+        for result in results:
+            if not getattr(result, "passed", True):
+                report.problem(Problem(
+                    key=f"demo-{result.demo_id}-{result.version}", text=result.failure_text(), lasting=False
+                ))
 
     def _keep_record(self, report: PollReport) -> None:
         """Once a night, ARI writes its own record of the day. It sends nothing to Alec."""

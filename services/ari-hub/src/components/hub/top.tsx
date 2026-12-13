@@ -1,11 +1,12 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
-type Place = "today" | "content" | "ari";
+type Place = "today" | "content" | "growth" | "ari";
 
-const PLACES: Array<{ id: Place; href: "/" | "/content" | "/?tab=ari"; label: string; creatorOnly: boolean }> = [
+const PLACES: Array<{ id: Place; href: "/" | "/content" | "/growth" | "/?tab=ari"; label: string; creatorOnly: boolean }> = [
   { id: "today", href: "/", label: "Today", creatorOnly: false },
   { id: "content", href: "/content", label: "Content", creatorOnly: true },
+  { id: "growth", href: "/growth", label: "Growth", creatorOnly: true },
   { id: "ari", href: "/?tab=ari", label: "Inside ARI", creatorOnly: true },
 ];
 

@@ -16,6 +16,7 @@ from ari_core.brain import respond_to_message
 from ari_core.content_production import move
 from ari_core.conversation import Conversation, Respond
 from ari_core.core import paths as core_paths
+from ari_core.modules.self_documentation.demos import growth_view, read_cast
 from ari_core.modules.self_documentation.library import content_view, edit_script, get_content_item
 from ari_core.panel import HUB_CHANNEL, ambient_status, build_panel, recent_exchange
 from ari_core.script_review import review as review_script
@@ -96,6 +97,17 @@ def register_brain_routes(
         with session_factory() as session:
             exchange = recent_exchange(session, channel=HUB_CHANNEL)
         return {"reply": turn.reply, "conversation": exchange}
+
+    @app.get("/growth")
+    def get_growth() -> dict[str, Any]:
+        return growth_view()
+
+    @app.get("/growth/{demo_id}/{cast_file}")
+    def get_growth_cast(demo_id: str, cast_file: str) -> dict[str, str]:
+        cast = read_cast(demo_id, cast_file)
+        if cast is None:
+            raise HTTPException(status_code=404, detail="No such recording.")
+        return {"cast": cast}
 
     @app.get("/content")
     def get_content() -> dict[str, Any]:
