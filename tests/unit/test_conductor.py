@@ -541,3 +541,120 @@ def test_status_shows_the_working_agent_while_it_works(tmp_path, repo, monkeypat
     task = conductor.add("Refresh docs/a.md", paths=["docs/a.md"])["task"]
     conductor.tick()
     assert seen and seen[0]["claude"] == task["task_id"]
+
+
+# ----- the nightly loop's builds: own keys, a first choice, one tick at a time ----------------
+
+
+def test_a_first_choice_gets_the_task_and_the_other_agent_takes_it_when_it_cannot(tmp_path, repo, monkeypatch) -> None:
+    conductor = _conductor(tmp_path, repo, monkeypatch)
+    # "Fix ... bug" would go to Codex by rule 5; the caller asked for Claude Code first.
+    task = conductor.add("Fix the failing watchdog bug", first="claude", key="build:one")["task"]
+    conductor.tick()
+    routed = conductor.task(task["task_id"])
+    assert (routed["built_by"], routed["route_rule"]) == ("claude", 1) and "asked for first" in routed["route_reason"]
+    conductor.done(task["task_id"])
+
+    conductor.set_worker("claude", "off")
+    other_task = conductor.add("Fix another bug", first="claude", key="build:two")["task"]
+    conductor.tick()
+    routed = conductor.task(other_task["task_id"])
+    assert (routed["built_by"], routed["route_rule"]) == ("codex", 2)  # unlike a named agent, it doesn't wait
+
+
+def test_a_callers_own_key_branch_and_worktree_are_kept(tmp_path, repo, monkeypatch) -> None:
+    conductor = _conductor(tmp_path, repo, monkeypatch)
+    worktree = tmp_path / "builds" / "build-abc"
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-b", "ari/build-abc", str(worktree), "main"],
+                   check=True)
+
+    first = conductor.add("Retry the night review", key="build:abc", branch="ari/build-abc", worktree=worktree)
+    again = conductor.add("Retry the night review, reworded", key="build:abc")
+    assert not first["duplicate"] and again["duplicate"]
+    assert again["task"]["task_id"] == first["task"]["task_id"]
+    assert [task["task_id"] for task in conductor.open_tasks("build:")] == [first["task"]["task_id"]]
+
+    conductor.tick()
+    built = conductor.task(first["task"]["task_id"])
+    assert (built["status"], built["branch"], built["worktree"]) == ("built", "ari/build-abc", str(worktree))
+    assert subprocess.run(["git", "-C", str(repo), "rev-list", "--count", "main..ari/build-abc"],
+                          capture_output=True, text=True, check=True).stdout.strip() == "1"
+
+
+def test_only_one_tick_runs_at_a_time(tmp_path, repo, monkeypatch) -> None:
+    conductor = _conductor(tmp_path, repo, monkeypatch)
+    task = conductor.add("Refresh docs/a.md", paths=["docs/a.md"])["task"]
+
+    with conductor._one_tick() as mine:  # another process is mid-tick
+        assert mine
+        outcomes = _conductor(tmp_path, repo, monkeypatch).tick()
+    assert [o.status for o in outcomes] == ["busy"]
+    assert conductor.task(task["task_id"])["status"] == "queued" and conductor.usage()["runs"] == []
+
+    assert [o.status for o in conductor.tick()] == ["built"]  # the lock was given back
+
+
+def test_a_tick_for_one_task_leaves_the_rest_of_the_queue(tmp_path, repo, monkeypatch) -> None:
+    conductor = _conductor(tmp_path, repo, monkeypatch)
+    mine = conductor.add("Refresh docs/a.md", paths=["docs/a.md"])["task"]
+    theirs = conductor.add("Refresh docs/b.md", paths=["docs/b.md"])["task"]
+    conductor.tick(only=mine["task_id"])
+    assert conductor.task(mine["task_id"])["status"] == "built"
+    assert conductor.task(theirs["task_id"])["status"] == "queued"
+
+
+def test_the_callers_own_limit_keeps_an_agent_from_work(tmp_path, repo, monkeypatch) -> None:
+    conductor = _conductor(tmp_path, repo, monkeypatch)
+    conductor.may_run = lambda worker: worker != "claude"
+    task = conductor.add("Refresh docs/a.md", paths=["docs/a.md"])["task"]  # docs: Claude Code by rule 4
+    conductor.tick()
+    assert conductor.task(task["task_id"])["built_by"] == "codex"
+
+
+def _die_once_on(conductor: Conductor, monkeypatch, status: str) -> None:
+    """The process dies just before the task's status would have been written."""
+    real, died = conductor._set, []
+
+    def dying(task_id: str, **changes):
+        if changes.get("status") == status and not died:
+            died.append(task_id)
+            raise KeyboardInterrupt("the Mac restarted")
+        real(task_id, **changes)
+
+    monkeypatch.setattr(conductor, "_set", dying)
+
+
+def test_a_restart_mid_handoff_moves_the_task_on_without_running_it_twice(tmp_path, repo, monkeypatch) -> None:
+    conductor = _conductor(tmp_path, repo, monkeypatch, ARI_CONDUCTOR_STUB_LIMIT="claude")
+    task = conductor.add("Refresh docs/status/next-step.md", paths=["docs/status"])["task"]
+    # Claude hits its limit; the attempt is rotated to Codex in the ledger; then ARI dies
+    # before the task is queued again.
+    _die_once_on(conductor, monkeypatch, "queued")
+    with pytest.raises(KeyboardInterrupt):
+        conductor.tick()
+    assert conductor.task(task["task_id"])["status"] == "running"
+
+    restarted = _conductor(tmp_path, repo, monkeypatch, ARI_CONDUCTOR_STUB_LIMIT="claude")
+    outcomes = [o.status for o in restarted.tick() if o.task_id == task["task_id"]]
+
+    assert outcomes == ["built"]
+    final = restarted.task(task["task_id"])
+    assert final["built_by"] == "codex"
+    runs = [(run["worker"], run["status"]) for run in restarted.usage()["runs"]]
+    assert runs == [("claude", "limited"), ("codex", "ok")]  # each agent ran it once
+
+
+def test_a_restart_after_the_result_was_recorded_does_not_run_the_task_again(tmp_path, repo, monkeypatch) -> None:
+    conductor = _conductor(tmp_path, repo, monkeypatch)
+    task = conductor.add("Refresh docs/a.md", paths=["docs/a.md"])["task"]
+    _die_once_on(conductor, monkeypatch, "built")
+    with pytest.raises(KeyboardInterrupt):
+        conductor.tick()
+    assert conductor.task(task["task_id"])["status"] == "running"
+
+    restarted = _conductor(tmp_path, repo, monkeypatch)
+    restarted.tick()
+
+    final = restarted.task(task["task_id"])
+    assert (final["status"], final["built_by"]) == ("built", "claude") and "restarted" in final["note"]
+    assert len(restarted.usage()["runs"]) == 1
