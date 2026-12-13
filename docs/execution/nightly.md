@@ -46,7 +46,8 @@ before. "Ship it" ships a built branch the same way it always has.
 ## When it goes wrong
 
 Every night writes `~/ARI/state/loop/last-night.json` (`python -m ari_core.nightly
-status` prints it). The watchdog texts Alec when the last night failed, when the
+status` prints it), including a night that couldn't start at all (its database
+wouldn't open, say). The watchdog texts Alec when the last night failed, when the
 loop hasn't run for 26 hours (the Mac was off at 11 PM and hasn't woken since), or when
 it was turned on more than 26 hours ago and has never run (the job isn't loaded, or it
 dies before writing anything). `nightly.py` and `config/schemas/` are guardrails: a

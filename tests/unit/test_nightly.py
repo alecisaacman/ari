@@ -241,6 +241,27 @@ def test_the_loop_process_never_keeps_another_claude_login(tmp_path, monkeypatch
     assert "CLAUDE_CONFIG_DIR" not in os.environ
 
 
+def test_a_night_that_cannot_start_is_recorded_and_reaches_alec(tmp_path, monkeypatch, capsys) -> None:
+    # Found on a real run: the database wouldn't open, the loop died before writing its
+    # record, and the watchdog went on reading the night before's.
+    home = tmp_path / "home"
+    monkeypatch.setenv("ARI_HOME", str(home))
+    monkeypatch.setenv("ARI_AUTOBUILD", "1")
+    monkeypatch.setenv("ARI_SOURCE_REPO", str(tmp_path / "repo"))
+
+    def no_database():
+        raise OSError("unable to open database file")
+
+    monkeypatch.setattr("ari_core.builder._session_factory", no_database)
+
+    assert nightly.main(["run"]) == 1
+
+    saved = json.loads((home / "state" / "loop" / "last-night.json").read_text())
+    assert "couldn't start" in saved["error"] and "unable to open database file" in saved["error"]
+    problems = check_loop(now=datetime.now(tz=UTC), loop_on=True, home=home)
+    assert len(problems) == 1 and "failed" in problems[0].text
+
+
 
 # ----- Codex review of PR 12 ---------------------------------------------------------------
 

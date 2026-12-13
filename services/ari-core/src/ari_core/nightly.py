@@ -368,9 +368,29 @@ def main(argv: list[str] | None = None) -> int:
     if builder is None:
         print("The loop is off: `ari-live connect-builds` turns it on.")
         return 0
-    night = Loop(_session_factory(), builder, LoopSettings.from_env()).run()
+    try:
+        loop = Loop(_session_factory(), builder, LoopSettings.from_env())
+    except Exception as error:  # noqa: BLE001 - a night that can't start is still a failed night
+        night = _could_not_start(error)
+    else:
+        night = loop.run()
     print(json.dumps(asdict(night), indent=1))
     return 1 if night.error else 0
+
+
+def _could_not_start(error: Exception) -> Night:
+    """Record a night that failed before it began (its database wouldn't open, say).
+
+    Without a record the watchdog would see the previous night's and stay quiet until
+    the loop had been silent for 26 hours.
+    """
+    now = datetime.now(tz=UTC).isoformat()
+    night = Night(started_at=now, error=f"The loop couldn't start: {type(error).__name__}: {error}"[:500],
+                  finished_at=now)
+    state_dir = ari_home() / "state" / "loop"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    _write(state_dir / "last-night.json", asdict(night))
+    return night
 
 
 if __name__ == "__main__":
