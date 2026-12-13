@@ -20,7 +20,10 @@ takes each task, without either agent's session becoming the record of the work.
    with a strict JSON result schema. API-key variables are removed from their
    environment and `--bare` is refused, so a run can only use the plan login.
 3. Routing is deterministic and recorded with every dispatch, first match wins:
-   1. A task that names an agent (`claude: ...`, `codex: ...`) goes to it.
+   1. A task that names an agent (`claude: ...`, `codex: ...`) goes to it. A caller
+      may instead ask for an agent first (the nightly loop asks for Claude Code): the
+      task goes there when that agent can take work, and to the other by rule 2 when
+      it can't.
    2. If only one agent can take work, it goes there (reviews excepted).
    3. A review goes to the agent that did not build the branch, or waits.
    4. Docs and writing go to Claude Code.
@@ -29,7 +32,9 @@ takes each task, without either agent's session becoming the record of the work.
 4. Two tasks may run at once only if their claimed paths do not overlap. At most
    two builds are open, and nothing new starts while a branch waits on Alec.
 5. A usage-limit message marks that agent limited for five hours. The task is
-   checkpointed and handed to the other agent from that checkpoint.
+   checkpointed and handed to the other agent from that checkpoint. One tick runs at a
+   time, and a handoff interrupted by a restart is finished from the ledger, so a task
+   is never dispatched twice.
 6. `ari pause` is honored at dispatch and mid-run: running agents are stopped and
    their tasks go back to the queue with their work so far.
 7. Real runs are capped (default 3 per agent per day, 22:00 to 07:00) through

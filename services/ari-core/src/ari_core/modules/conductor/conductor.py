@@ -16,13 +16,15 @@ Nothing is pushed, merged or sent anywhere. See docs/execution/conductor.md.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import re
 import sqlite3
 import subprocess
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -148,8 +150,12 @@ class Conductor:
         clock: Clock | None = None,
         runner: Runner = run_worker,
         is_paused: Callable[[], bool] | None = None,
+        may_run: Callable[[str], bool] | None = None,
     ) -> None:
         self.db_path = db_path
+        # A limit of the caller's own on top of the conductor's (the nightly loop's runs
+        # per agent per night): an agent it refuses can't take work right now.
+        self.may_run = may_run
         self.config = config or ConductorConfig.from_env()
         self.clock = clock or (lambda: datetime.now(UTC))
         self.runner = runner
@@ -168,14 +174,26 @@ class Conductor:
         paths: Sequence[str] = (),
         repo: Path | None = None,
         criteria: Sequence[str] = (),
+        key: str | None = None,
+        branch: str | None = None,
+        worktree: Path | None = None,
+        first: str | None = None,
     ) -> dict[str, Any]:
-        """Enter one job. The same job entered again returns the open task, not a new one."""
+        """Enter one job. The same job entered again returns the open task, not a new one.
+
+        A caller that already owns the job's record (the nightly loop and its build list)
+        passes its own `key`, and may bring the `branch` and `worktree` it made and the
+        agent it wants asked `first`. Unlike a named agent, a first choice that can't take
+        work doesn't wait: the other agent takes the job.
+        """
         named, objective = parse_named_worker(objective)
         if not objective:
             raise ConductorError("Say what the task is.")
+        if first is not None and first not in WORKERS:
+            raise ConductorError(f"{first} isn't one of ARI's agents.")
         repo_path = (repo or self.config.default_repo).expanduser().resolve()
         target_paths = sorted({_clean_path(path) for path in paths if path.strip()})
-        key = work_key(repo_path, objective, target_paths)
+        key = key or work_key(repo_path, objective, target_paths)
         existing = self._one(
             f"select * from ari_conductor_tasks where work_key = ? and status in {_IN_OPEN}", (key,)
         )
@@ -184,7 +202,8 @@ class Conductor:
             return {"duplicate": True, "task": existing}
         return {"duplicate": False, "task": self._create(
             kind="build", objective=objective, repo_path=repo_path, target_paths=target_paths,
-            named=named, key=key, criteria=criteria,
+            named=named, key=key, criteria=criteria, branch=branch, worktree=worktree,
+            first=None if named else first,
         )}
 
     def review(self, task_ref: str) -> dict[str, Any]:
@@ -217,6 +236,9 @@ class Conductor:
         key: str,
         criteria: Sequence[str],
         review_of: dict[str, Any] | None = None,
+        branch: str | None = None,
+        worktree: Path | None = None,
+        first: str | None = None,
     ) -> dict[str, Any]:
         task_id = f"coord-{uuid4().hex[:8]}"
         success = tuple(criteria) or (f"Complete: {objective}",)
@@ -243,14 +265,16 @@ class Conductor:
                     """
                     insert into ari_conductor_tasks (
                         task_id, work_key, kind, objective, repo_path, target_paths_json,
-                        named_worker, status, built_by, branch, review_of_task_id,
-                        created_at, updated_at
-                    ) values (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)
+                        named_worker, status, route_worker, built_by, branch, worktree,
+                        review_of_task_id, created_at, updated_at
+                    ) values (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         task_id, key, kind, objective, str(repo_path), json.dumps(list(target_paths)),
-                        named, review_of["built_by"] if review_of else None,
-                        review_of["branch"] if review_of else None,
+                        # route_worker before any dispatch is the agent to ask first.
+                        named, first, review_of["built_by"] if review_of else None,
+                        review_of["branch"] if review_of else branch,
+                        str(worktree) if worktree else None,
                         review_of["task_id"] if review_of else None, now, now,
                     ),
                 )
@@ -272,8 +296,41 @@ class Conductor:
 
     # ----- the loop -----------------------------------------------------------------
 
-    def tick(self, *, now_override: bool = False, stub: bool | None = None) -> list[Outcome]:
-        """Dispatch every task that can go now, run the agents together, record results."""
+    def tick(self, *, now_override: bool = False, stub: bool | None = None,
+             only: str | None = None) -> list[Outcome]:
+        """Dispatch every task that can go now, run the agents together, record results.
+
+        `only` dispatches just that task (the nightly loop runs its one build and leaves
+        the rest of the queue alone). One tick runs at a time: a second one, from another
+        process or a restart, is told so and dispatches nothing.
+        """
+        with self._one_tick() as mine:
+            if not mine:
+                self._log("tick.refused", reason="another tick is running")
+                return [Outcome(only or "-", None, "busy", "Another tick is already running; nothing dispatched.")]
+            return self._tick(now_override=now_override, stub=stub, only=only)
+
+    @contextmanager
+    def _one_tick(self) -> Iterator[bool]:
+        """Hold the tick lock, or yield False when another tick has it.
+
+        The lock is what makes recovery safe: whoever holds it knows no other tick is
+        partway through settling a task. The system drops it if the process dies.
+        """
+        path = self.config.ari_home / "state" / "conductor.lock"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", encoding="utf-8") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                yield False
+                return
+            try:
+                yield True
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+    def _tick(self, *, now_override: bool, stub: bool | None, only: str | None) -> list[Outcome]:
         mode = "stub" if (stub if stub is not None else self.config.worker_mode == "stub") else "real"
         outcomes: list[Outcome] = []
         for _ in range(3):  # a handoff after a plan limit gets dispatched in the same tick
@@ -285,7 +342,7 @@ class Conductor:
                 break
             self._refresh_workers()
             self._recover_stale_runs()
-            dispatches, waiting = self._plan(mode=mode, now_override=now_override)
+            dispatches, waiting = self._plan(mode=mode, now_override=now_override, only=only)
             if not outcomes:
                 outcomes.extend(waiting)
             if not dispatches:
@@ -310,15 +367,29 @@ class Conductor:
         If the process died in between, the row stays running and holds its agent forever.
         Its execution lease says whether anyone still works on it: once the lease has
         expired, the attempt is rotated and the task queued again, with its work kept.
+
+        A tick can also die partway through settling a run, after the ledger was written
+        and before the task's own status was. The ledger then says what the status should
+        have been, and the task is finished from there instead of run again:
+        - the attempt was already rotated (a plan-limit handoff, a pause): the task is
+          queued for the next agent, or waits on Alec if that is why it was rotated;
+        - the result was already recorded: the task is built, reviewed or failed.
+        Only the holder of the tick lock gets here, so no live tick is mid-settle.
         """
         now = self.clock()
-        for row in self._many("select task_id, route_worker from ari_conductor_tasks where status = 'running'", ()):
+        for row in self._many("select * from ari_conductor_tasks where status = 'running'", ()):
             bundle = self.ledger.get_task_bundle(row["task_id"])
             if bundle is None:
                 continue
             active = bundle["task"]["active_attempt_id"]
             attempt = next((item for item in bundle["attempts"] if item["attempt_id"] == active), None)
-            if attempt is None or attempt["ended_at"] is not None or not attempt["lease_expires_at"]:
+            if attempt is None:
+                continue
+            if attempt["ended_at"] is not None:
+                self._finish_interrupted(row, bundle["result"])
+                continue
+            if not attempt["lease_expires_at"]:
+                self._requeue_interrupted(row, bundle["attempts"], str(active))
                 continue
             expires = datetime.fromisoformat(str(attempt["lease_expires_at"]).replace("Z", "+00:00"))
             if expires.tzinfo is None:
@@ -334,11 +405,46 @@ class Conductor:
                       note=f"{worker}'s run stopped without finishing (ARI restarted?); its work so far is kept.")
             self._log("recovered.stale", task_id=row["task_id"], worker=worker)
 
-    def _plan(self, *, mode: str, now_override: bool) -> tuple[list[_Dispatch], list[Outcome]]:
+    def _requeue_interrupted(self, row: dict[str, Any], attempts: list[dict[str, Any]], active: str) -> None:
+        """Its attempt was rotated and the tick died before saying where the task went."""
+        worker = row["route_worker"] or "claude"
+        rotated = next((item for item in attempts if item["replacement_attempt_id"] == active), None)
+        why = (rotated or {}).get("status")
+        if why == "needs_alec":
+            self._set(row["task_id"], status="needs_you",
+                      note=f"{worker} stopped because it needs you (ARI restarted before noting why).")
+        else:
+            reason = {"limited": "hit its plan limit", "stopped_by_pause": "was stopped by `ari pause`"}.get(
+                str(why), "stopped")
+            self._set(row["task_id"], status="queued",
+                      note=f"{worker} {reason} and ARI restarted mid-handoff; its work so far is kept.")
+        self._log("recovered.mid_settle", task_id=row["task_id"], worker=worker, rotated=why)
+
+    def _finish_interrupted(self, row: dict[str, Any], result: dict[str, Any] | None) -> None:
+        """Its result was recorded and the tick died before the task's status was written."""
+        worker = row["route_worker"] or "claude"
+        task_id = row["task_id"]
+        outcome = str((result or {}).get("outcome") or "")
+        if result is None or result.get("status") != "completed":
+            self._set(task_id, status="failed", note=outcome or f"{worker} failed (ARI restarted before noting why).")
+            self._release(task_id)
+        elif row["kind"] == "review":
+            self._set(task_id, status="done", note=outcome)
+            self._set(row["review_of_task_id"], note=f"{worker} reviewed it: {outcome}")
+        else:
+            self._set(task_id, status="built", built_by=worker,
+                      note=f"{outcome} Not scored: ARI restarted before scoring it.")
+        self._log("recovered.mid_settle", task_id=task_id, worker=worker,
+                  result=(result or {}).get("status"))
+
+    def _plan(self, *, mode: str, now_override: bool,
+              only: str | None = None) -> tuple[list[_Dispatch], list[Outcome]]:
         now = self.clock()
         queued = self._many(
             "select * from ari_conductor_tasks where status = 'queued' order by created_at, task_id", ()
         )
+        if only is not None:
+            queued = [task for task in queued if task["task_id"] == only]
         busy = {row["route_worker"] for row in self._many(
             "select route_worker from ari_conductor_tasks where status = 'running'", ()
         )}
@@ -364,16 +470,21 @@ class Conductor:
             available = {worker: self._can_run(worker, now, mode, now_override) and worker not in busy
                          for worker in WORKERS}
             previous = task["route_worker"]
-            if resuming and previous and not task["named_worker"] and not is_review:
+            if previous and not task["named_worker"] and not is_review:
                 # A review keeps to rule 3 even on a retry: only the agent that didn't build
                 # the branch may review it, so a review whose reviewer is out waits.
                 # Work in progress continues with the agent that started it, or moves to
-                # the other one when that agent hit its limit (rule 2).
+                # the other one when that agent hit its limit (rule 2). A task that hasn't
+                # been dispatched yet but has an agent here was entered with a first choice.
+                started = resuming or task["route_rule"] is not None
                 if available.get(previous):
-                    chosen = Route(previous, int(task["route_rule"] or 6), f"{previous} continues the work it started.")
+                    chosen = Route(previous, int(task["route_rule"] or (6 if started else 1)),
+                                   f"{previous} continues the work it started." if started
+                                   else f"{previous} was asked for first.")
                 elif available.get(other(previous)):
                     chosen = Route(other(previous), 2,
-                                   f"{previous} can't take work right now, so {other(previous)} continues it.")
+                                   f"{previous} can't take work right now, so {other(previous)} "
+                                   f"{'continues' if started else 'does'} it.")
                 else:
                     chosen = Route(None, 2, "Neither agent can take work right now.")
             else:
@@ -590,18 +701,22 @@ class Conductor:
 
     # ----- Alec's decisions -----------------------------------------------------------
 
-    def done(self, task_ref: str) -> dict[str, Any]:
-        """Alec accepted a branch (he merges or ships it himself). Frees its claims."""
+    def done(self, task_ref: str, *, note: str | None = None) -> dict[str, Any]:
+        """Alec accepted a branch (he merges or ships it himself). Frees its claims.
+
+        The nightly loop also closes its build here once the build list holds the result,
+        with a `note` saying so: from then on "ship it" decides the branch.
+        """
         task = self._task(task_ref)
         if task["status"] not in ("built", "needs_you"):
             raise ConductorError(f"{task['task_id']} is {task['status']}, not waiting on you.")
-        self._set(task["task_id"], status="done")
+        self._set(task["task_id"], status="done", **({"note": note} if note else {}))
         self._release(task["task_id"])
         self._log("decision.done", task_id=task["task_id"])
         self.write_status()
         return self._task(task["task_id"])
 
-    def drop(self, task_ref: str) -> dict[str, Any]:
+    def drop(self, task_ref: str, *, note: str | None = None) -> dict[str, Any]:
         """Alec doesn't want it. The branch and worktree stay until he deletes them."""
         task = self._task(task_ref)
         if task["status"] in ("done", "dropped", "failed"):
@@ -611,7 +726,7 @@ class Conductor:
         ledger_task = self.ledger.get_task(task["task_id"])
         if ledger_task is not None and ledger_task["result_id"] is None:
             self.sessions.set_task_lifecycle(task["task_id"], TaskLifecycleState.CANCELLED, reason="Alec dropped it.")
-        self._set(task["task_id"], status="dropped")
+        self._set(task["task_id"], status="dropped", **({"note": note} if note else {}))
         self._release(task["task_id"])
         self._log("decision.dropped", task_id=task["task_id"])
         self.write_status()
@@ -624,6 +739,22 @@ class Conductor:
         self.write_status()
 
     # ----- reading --------------------------------------------------------------------
+
+    def task(self, task_ref: str) -> dict[str, Any]:
+        return self._task(task_ref)
+
+    def open_tasks(self, key_prefix: str) -> list[dict[str, Any]]:
+        """The open tasks a caller entered under its own keys (`add(key=...)`)."""
+        return self._many(
+            f"select * from ari_conductor_tasks where work_key like ? and status in {_IN_OPEN} order by created_at",
+            (f"{key_prefix}%",),
+        )
+
+    def review_of(self, task_ref: str) -> dict[str, Any] | None:
+        """The one review of a built task, if it was ever queued."""
+        return self._one(
+            "select * from ari_conductor_tasks where review_of_task_id = ?", (self._task(task_ref)["task_id"],)
+        )
 
     def status(self) -> dict[str, Any]:
         self._refresh_workers()
@@ -702,6 +833,8 @@ class Conductor:
     def _can_run(self, worker: str, now: datetime, mode: str, now_override: bool) -> bool:
         state = self._worker(worker)
         if state["state"] != "available":
+            return False
+        if self.may_run is not None and not self.may_run(worker):
             return False
         if mode == "stub" or not self.config.caps_apply(now):
             return True

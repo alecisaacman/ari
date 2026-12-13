@@ -29,8 +29,24 @@ built task.
   never `built`; any work it did is kept on the branch.
 - A task left `running` by a crash or restart goes back to `queued` once its execution
   lease expires, with its work kept.
+- One tick runs at a time (a lock file, `~/ARI/state/conductor.lock`); a second one
+  says so and dispatches nothing.
+- A tick that died partway through settling a run is finished from the ledger, not run
+  again: a task whose attempt was already handed on (a plan limit, a pause) is queued
+  for the next agent, and one whose result was already recorded becomes built, reviewed
+  or failed.
 - The status file the desktop pet reads is written when agents start and as each one
   finishes, so it shows who is working while they work.
+
+## The nightly loop's builds
+
+The [nightly loop](nightly.md) builds through the conductor instead of running an agent
+itself. It enters each approved build under its own key (`build:<id>`), with the branch
+and worktree the build list already made, and asks for Claude Code first. A first choice
+is softer than a named agent: when it can't take work, the other agent does. The loop
+ticks only its own task, counts each run against its nightly limit, scores the branch
+itself, and closes the task once the build list holds the result. `ari coord status`
+shows these tasks like any other.
 
 ## Settings
 

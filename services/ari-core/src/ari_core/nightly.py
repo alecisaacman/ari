@@ -3,12 +3,17 @@
 Each night launchd runs `python -m ari_core.nightly run` once (`ari-live setup` installs
 it; it does nothing until `ari-live connect-builds`). The run takes one step:
 
-1. An approved build waits: Claude Code builds it in its own worktree (the builder's
-   claim and finish, so "ship it" works as before), ARI runs the tests itself, Codex
-   reviews the branch read-only, and the scorekeeper scores it against main. A change
-   that scores worse is dropped and never reaches Alec. One that touches ARI's
-   guardrails waits for him unscored. Otherwise it waits as built, with the review and
-   the score in its result, and the poller texts him once.
+1. An approved build waits: the loop claims it (the builder's claim, so "ship it" works
+   as before) and hands it to the conductor as one task. Claude Code is asked first and
+   builds it in the build's own worktree; if Claude Code is at its plan limit the task
+   goes to Codex with the work so far, and back the same way. ARI runs the tests
+   itself, the agent that didn't build the branch reviews it read-only, and the
+   scorekeeper scores it against main. A change that scores worse is dropped and never
+   reaches Alec. One that touches ARI's guardrails waits for him unscored. Otherwise it
+   waits as built, with the review and the score in its result, and the poller texts
+   him once. A build the conductor still holds from an earlier night (both agents
+   limited, a restart, a review that had to wait) is picked up where it stopped, never
+   started again.
 2. Nothing approved and nothing waiting on Alec: Claude Code reads ARI's own records
    (`self_evaluation.evidence`) and the code, read-only, and proposes the one build that
    would help most. The poller texts him the proposal in the morning.
@@ -26,7 +31,7 @@ import json
 import os
 import subprocess
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -37,11 +42,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from ari_core.builder import RESULT_CHARS, Builder, BuildError
-from ari_core.builds import APPROVED, BUILT, DECLINED, PROPOSED, STUCK
+from ari_core.builds import APPROVED, BUILDING, BUILT, DECLINED, DONE, PROPOSED, SHIPPING, STUCK
 from ari_core.core.env import ari_home
-from ari_core.core.paths import CONFIG_DIR
+from ari_core.core.paths import CONFIG_DIR, DB_PATH
 from ari_core.core.pause import is_paused
-from ari_core.modules.conductor.conductor import REVIEW_PROMPT, guarded_changes
+from ari_core.modules.conductor.conductor import Conductor, guarded_changes
+from ari_core.modules.conductor.config import ConductorConfig
+from ari_core.modules.conductor.router import WORKERS, other
 from ari_core.modules.conductor.workers import API_BILLING_KEYS, WorkerRun, run_worker
 
 DEFAULT_RUNS_PER_AGENT = 3
@@ -49,14 +56,13 @@ DEFAULT_RUNS_PER_AGENT = 3
 NIGHT_STARTS_HOUR = 12
 # How long after the last run the watchdog says the loop didn't run.
 MISSED_AFTER = timedelta(hours=26)
-RESULT_SCHEMA = CONFIG_DIR / "schemas" / "worker_result.json"
 PROPOSAL_SCHEMA = CONFIG_DIR / "schemas" / "build_proposal.json"
 BASE_REF = "origin/main"
-
-BUILD_TAIL = """
-
-When you are done, finish with only a JSON object that matches this schema, and nothing after it:
-{schema}"""
+# A build on Alec's list is one conductor task, entered under this key plus the build's id.
+BUILD_KEY = "build:"
+# Claude Code builds unless it can't take work; then the conductor gives the build to Codex.
+FIRST_BUILDER = "claude"
+NAMES = {"claude": "Claude Code", "codex": "Codex"}
 
 EVALUATE_PROMPT = """You are ARI's nightly self-evaluation, running unattended and read-only in \
 ARI's repository. Nobody will answer questions. Do not change any file.
@@ -82,6 +88,12 @@ Finish with only a JSON object that matches this schema, and nothing after it:
 {schema}"""
 
 Runner = Callable[..., WorkerRun]
+
+
+class _HeldByAnotherRun(Exception):
+    """The review is out with another run of the loop (or one that died and still holds
+    its lease), so this run settles nothing."""
+
 Scorer = Callable[[Path, str, str], dict[str, Any]]
 
 
@@ -104,6 +116,8 @@ class LoopSettings:
     mode: str = "real"
     claude_settings: Path | None = CONFIG_DIR / "sandbox" / "claude-worker.json"
     timeout_seconds: int = 2 * 60 * 60
+    # The conductor's own database, the one `ari coord` reads, so its status shows the build.
+    conductor_db: Path = DB_PATH
 
     @classmethod
     def from_env(cls) -> LoopSettings:
@@ -162,8 +176,11 @@ class Loop:
     def _step(self, night: Night, now: datetime) -> tuple[str, str]:
         if is_paused():
             return "paused", "ARI is paused; nothing ran."
+        conductor = self._conductor(night)
         with self.session_factory() as session:
-            # A build a dead run left `building` goes back to approved before anything else.
+            # A build the conductor still holds is continued, not claimed again.
+            held = self._held(session, conductor, now)
+            # Any other build a dead run left `building` goes back to approved.
             self.builder.recover_abandoned(session, now=now)
             approved = session.scalars(
                 select(BuildProposalRow).where(BuildProposalRow.status == APPROVED)
@@ -171,50 +188,150 @@ class Loop:
             waiting = session.scalars(
                 select(BuildProposalRow).where(BuildProposalRow.status.in_((PROPOSED, BUILT)))
             ).first()
-        if approved is not None:
-            return "build", self._build(night, now)
+        if held is not None or approved is not None:
+            return "build", self._build(night, now, conductor, held)
         if waiting is not None:
             return "wait", f"“{waiting.title}” is waiting on Alec; nothing new tonight."
         return "evaluate", self._evaluate(night, now)
 
     # ----- build, review, score ---------------------------------------------------------
 
-    def _build(self, night: Night, now: datetime) -> str:
-        if not self._may_run(night, "claude"):
-            return "Claude Code has used tonight's runs; the build waits for tomorrow."
-        with self.session_factory() as session:
-            claimed = self.builder.claim(session, now=now)
-        if isinstance(claimed, str):
-            return f"Didn't build: {claimed}."
-        build_id = UUID(claimed["id"])
-        worktree = Path(claimed["worktree"])
-        schema = RESULT_SCHEMA.read_text(encoding="utf-8").strip()
-        run = self._run("claude", night, prompt=claimed["instructions"] + BUILD_TAIL.format(schema=schema),
-                        worktree=worktree, review=False, schema_path=RESULT_SCHEMA)
-        if run.limit_message:
+    def _conductor(self, night: Night) -> Conductor:
+        """The conductor, set up for the loop: its agents, its sandbox, its count of runs."""
+
+        def counted(worker: str, **kwargs: Any) -> WorkerRun:
+            night.runs[worker] = night.runs.get(worker, 0) + 1
+            self._save(night, self.clock())  # counted before it starts, so a crash still counts
+            return self.runner(worker, **kwargs)
+
+        config = replace(
+            ConductorConfig.from_env(),
+            ari_home=self.settings.home, default_repo=self.builder.source, base_ref=BASE_REF,
+            worker_mode=self.settings.mode, claude_command=self.settings.claude,
+            codex_command=self.settings.codex, run_timeout_seconds=self.settings.timeout_seconds,
+            # The loop scores the build itself (`_gate`), and Claude Code always runs sandboxed.
+            score_builds=False, claude_settings=self.settings.claude_settings,
+        )
+        return Conductor(self.settings.conductor_db, config=config, clock=self.clock, runner=counted,
+                         is_paused=is_paused, may_run=lambda worker: self._may_run(night, worker))
+
+    def _held(self, session: Session, conductor: Conductor, now: datetime) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """The build the conductor still holds from an earlier run, with its task.
+
+        Its work is in its worktree and its runs are in the ledger, so it is continued from
+        there. A task whose build is already settled (the run died between the two writes)
+        is closed here instead.
+        """
+        found = None
+        for task in conductor.open_tasks(BUILD_KEY):
+            row = session.get(BuildProposalRow, UUID(task["work_key"].removeprefix(BUILD_KEY)))
+            if row is not None and row.status in (APPROVED, BUILDING) and row.branch and found is None:
+                # built_at marks when building started; now, so it isn't taken for abandoned.
+                row.status, row.built_at = BUILDING, now
+                session.commit()
+                found = ({
+                    "id": str(row.id), "title": row.title, "why": row.why, "brief": row.brief or row.title,
+                    "branch": row.branch,
+                    "worktree": task["worktree"] or str(self.builder.builds_dir / row.branch.removeprefix("ari/")),
+                }, task)
+            elif row is None or row.status not in (APPROVED, BUILDING):
+                self._close(conductor, task["task_id"],
+                            accepted=row is not None and row.status in (BUILT, SHIPPING, DONE))
+        return found
+
+    def _build(self, night: Night, now: datetime, conductor: Conductor,
+               held: tuple[dict[str, Any], dict[str, Any]] | None) -> str:
+        if held is None:
+            if not any(self._may_run(night, worker) for worker in WORKERS):
+                return "Both agents have used tonight's runs; the build waits for tomorrow."
             with self.session_factory() as session:
-                self.builder.give_back(session, build_id, reason=f"Waiting for Claude's plan: {run.limit_message}")
-            return f"Claude Code hit its plan limit; “{claimed['title']}” waits for the next night."
-        summary = (run.result or {}).get("summary") or ""
-        if not run.ok:
-            why = "it ran out of time" if run.timed_out else (
-                run.stderr_tail.strip().splitlines()[-1] if run.stderr_tail.strip() else f"exit code {run.exit_code}")
-            summary = f"Claude Code stopped: {why}. {summary}".strip()
-        # The agent edits; ARI commits (the build tools have no git writes), then checks the
-        # branch itself. The row stays `building` (not shippable, not announced) until the
-        # review and the score are in.
+                claimed = self.builder.claim(session, now=now)
+            if isinstance(claimed, str):
+                return f"Didn't build: {claimed}."
+            # One task per build, under the build's own id: entering it again (a second run
+            # tonight, a restart) returns this task instead of starting another.
+            task = conductor.add(
+                claimed["title"], repo=self.builder.source,
+                criteria=(claimed["brief"], f"Why Alec approved it: {claimed['why'] or '-'}"),
+                key=f"{BUILD_KEY}{claimed['id']}", branch=claimed["branch"],
+                worktree=Path(claimed["worktree"]), first=FIRST_BUILDER,
+            )["task"]
+        else:
+            claimed, task = held
+        build_id, title, task_id = UUID(claimed["id"]), claimed["title"], task["task_id"]
+        worktree = Path(claimed["worktree"])
+
+        outcomes = []
+        if task["status"] in ("queued", "running"):
+            # A task still `running` is one an earlier run left: the tick puts it back once
+            # its lease has expired, and leaves it alone while someone may still hold it.
+            outcomes = [o for o in conductor.tick(now_override=True, only=task_id) if o.task_id in (task_id, "-")]
+            task = conductor.task(task_id)
+        said = outcomes[-1].message if outcomes else ""
+        if task["status"] == "running" or any(o.status == "busy" for o in outcomes):
+            # Another run of the loop has it, or one that died still holds its lease. Either
+            # way the build's row is that run's to settle, so it is left as it is.
+            return f"“{title}” is held by an earlier run that hasn't settled; nothing new tonight. {said}".strip()
+        if task["status"] == "queued":
+            limited = [NAMES[o.worker] for o in outcomes if o.status == "handed_off" and o.worker]
+            why = (f"{' and '.join(limited)} hit {'their plan limits' if len(limited) > 1 else 'its plan limit'}"
+                   if limited else said or "no agent could take it")
+            with self.session_factory() as session:
+                self.builder.give_back(session, build_id, reason=f"Waiting for an agent, with the work so far kept: {why}")
+            return f"“{title}” waits for the next night, with its work so far kept: {why}"
+
+        worker = task["built_by"] or task["route_worker"] or FIRST_BUILDER
+        summary = str((json.loads(task["result_json"]) if task["result_json"] else {}).get("summary") or "")
+        if task["status"] != "built":
+            # The run failed, changed nothing or needs Alec. ARI commits whatever it left, so
+            # the work is kept on the branch for him to look at, and the build is stuck.
+            try:
+                self._commit(worktree, title, summary)
+            except BuildError:
+                pass
+            note = str(task["note"] or task["status"]).rstrip(".").removeprefix(f"{worker} failed: ")
+            why = f"{NAMES[worker]} didn't finish: {note}."
+            if task["status"] == "failed" and "kept on" not in why:
+                why += f" Its work so far is kept on {claimed['branch']}."
+            self._settle(build_id, STUCK, why)
+            self._close(conductor, task_id, accepted=False)
+            return f"Couldn't finish “{title}”: {why}"
+        # The conductor committed the agent's work (the agents have no git writes); ARI checks
+        # the branch itself. The row stays `building` (not shippable, not announced) until
+        # the review and the score are in.
         try:
-            self._commit(worktree, claimed["title"], summary)
-            if not run.ok:
-                # A run that failed is never built, even if what it left passes: its work
-                # stays committed on the branch for Alec to look at.
-                raise BuildError(f"{summary} Its work so far is kept on {claimed['branch']}.")
             self.builder.verify(worktree, summary=summary or "none")
         except (BuildError, subprocess.TimeoutExpired) as error:
             self._settle(build_id, STUCK, str(error))
-            return f"Couldn't finish “{claimed['title']}”: {error}"
-        review = self._review(night, claimed, worktree)
-        return self._gate(build_id, claimed, worktree, f"{summary or 'Built.'} {review}")
+            self._close(conductor, task_id, accepted=False)
+            return f"Couldn't finish “{title}”: {error}"
+        try:
+            review = self._review(conductor, task, now)
+        except _HeldByAnotherRun:
+            return f"“{title}” is held by an earlier run that hasn't settled its review; nothing new tonight."
+        if review is None:
+            return (f"{NAMES[worker]} built “{title}”. {NAMES[other(worker)]} can't review it tonight, "
+                    "so it is held, unannounced, for one more night.")
+        # Who built it, and why when it wasn't the agent asked first.
+        built = f"Built by {NAMES[worker]}" + (
+            "." if worker == FIRST_BUILDER else f", because {NAMES[other(worker)]} couldn't take work.")
+        message = self._gate(build_id, claimed, worktree, f"{built} {summary or 'Built.'} {review}")
+        with self.session_factory() as session:
+            row = session.get(BuildProposalRow, build_id)
+            accepted = row is not None and row.status == BUILT
+        self._close(conductor, task_id, accepted=accepted)
+        return message
+
+    def _close(self, conductor: Conductor, task_id: str, *, accepted: bool) -> None:
+        """The build list holds the result now; the conductor's task is finished with."""
+        review = conductor.review_of(task_id)
+        if review is not None and review["status"] == "queued":
+            conductor.drop(review["task_id"], note="The nightly loop settled the build without this review.")
+        status = conductor.task(task_id)["status"]
+        if accepted and status in ("built", "needs_you"):
+            conductor.done(task_id, note="On Alec's build list as built; “ship it” decides it from here.")
+        elif status in ("queued", "built", "needs_you"):
+            conductor.drop(task_id, note="Settled on Alec's build list by the nightly loop.")
 
     def _commit(self, worktree: Path, title: str, summary: str) -> None:
         run = self.builder.run
@@ -235,18 +352,32 @@ class Loop:
             session.commit()
         self.builder._save_state(last_built_at=self.clock().isoformat())
 
-    def _review(self, night: Night, claimed: dict[str, Any], worktree: Path) -> str:
-        if not self._may_run(night, "codex"):
-            return "Codex review: not run, tonight's runs are used."
-        schema = RESULT_SCHEMA.read_text(encoding="utf-8").strip()
-        prompt = REVIEW_PROMPT.format(task_id=claimed["id"], branch=claimed["branch"], built_by="claude",
-                                      objective=claimed["title"], base=BASE_REF, schema=schema)
-        run = self._run("codex", night, prompt=prompt, worktree=worktree, review=True, schema_path=RESULT_SCHEMA)
-        if run.limit_message:
-            return f"Codex review: not run, Codex hit its plan limit ({run.limit_message[:80]})."
-        if not run.ok or run.result is None:
-            return "Codex review: didn't finish."
-        return f"Codex review: {run.result['summary']}"
+    def _review(self, conductor: Conductor, task: dict[str, Any], now: datetime) -> str | None:
+        """The other agent's verdict on the branch, or None when the build should wait for it.
+
+        The conductor only ever gives a review to the agent that didn't build the branch.
+        When that agent can't take work tonight, the build is held one night for it; if it
+        still can't the next night, the build goes to Alec marked as not reviewed.
+        """
+        name = NAMES[other(task["built_by"])]
+        review = conductor.review_of(task["task_id"])
+        waited = review is not None and self._night_of(datetime.fromisoformat(review["created_at"])) != self._night_of(now)
+        if review is None:
+            review = conductor.review(task["task_id"])
+        if review["status"] in ("queued", "running"):
+            conductor.tick(now_override=True, only=review["task_id"])
+            review = conductor.task(review["task_id"])
+        if review["status"] == "running":
+            raise _HeldByAnotherRun
+        if review["status"] == "done":
+            return f"{name} review: {review['note']}"
+        if review["status"] in ("failed", "dropped"):
+            return f"{name} review: didn't finish."
+        if not waited:
+            return None
+        if review["status"] == "queued":
+            conductor.drop(review["task_id"], note=f"{name} couldn't take work two nights running.")
+        return f"{name} review: not run, {name} couldn't take work two nights running."
 
     def _gate(self, build_id: UUID, claimed: dict[str, Any], worktree: Path, result: str) -> str:
         guarded = guarded_changes(worktree, BASE_REF)
