@@ -183,9 +183,19 @@ export type DemoRun = {
   cast_file: string;
 };
 
-export type Growth = { runs: DemoRun[]; passed: number; total: number };
+// One night the self-improvement loop worked on a build, from ARI's own record of it.
+export type BuildDay = {
+  night: string;
+  at: string;
+  outcome: string;
+  failed: boolean;
+  runs: Record<string, number>;
+};
 
-// The Growth page: every demo ARI ran of its own features, newest first.
+export type Growth = { runs: DemoRun[]; passed: number; total: number; days?: BuildDay[] };
+
+// The Growth page: the nights ARI worked on a build, and every demo it ran of its own
+// features, newest first.
 export async function getGrowth(): Promise<Growth> {
   if (isSubprocessBridgeMode()) {
     return runCanonicalJsonCommand<Growth>(["api", "growth", "--json"]);

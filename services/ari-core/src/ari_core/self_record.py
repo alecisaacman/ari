@@ -9,12 +9,16 @@ is written down from real output as it happens.
 The local model writes the entry. If it isn't running, ARI keeps a plain list of the same
 facts instead, so a day is never lost. Entries are saved as ARI notes titled
 "ARI's record: <date>", and `python -m ari_core.self_record write` adds today's.
+
+The nightly self-improvement loop adds each night's own record here too (`note_night`),
+so the day's entry says what the loop built, proposed or failed at, and the hub's Growth
+page lists the nights it worked on a build (`build_days`).
 """
 from __future__ import annotations
 
 import argparse
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
@@ -26,6 +30,9 @@ from ari_core.local_model import LocalModelUnavailable
 from ari_core.local_model import complete as local_complete
 
 EVENTS_FILE = "ari-events.jsonl"
+# One night of the self-improvement loop, as the loop recorded it.
+NIGHT = "night"
+AGENT_NAMES = {"claude": "Claude Code", "codex": "Codex"}
 TITLE_PREFIX = "ARI's record: "
 
 RECORD_SYSTEM = """You are ARI, Alec's personal AI operating system, keeping your own \
@@ -53,21 +60,66 @@ def muted() -> Iterator[None]:
         _muted.reset(token)
 
 
-def note_event(kind: str, detail: str, *, now: datetime | None = None, path: Path | None = None) -> None:
+def note_event(
+    kind: str, detail: str, *, now: datetime | None = None, path: Path | None = None, **more: Any
+) -> None:
     """Add one line to ARI's event log. Never raises: a log must not break a reply."""
     if _muted.get():
         return
-    entry = {"at": (now or datetime.now(tz=UTC)).isoformat(), "kind": kind, "detail": detail[:500]}
+    entry = {"at": (now or datetime.now(tz=UTC)).isoformat(), "kind": kind, "detail": detail[:500], **more}
     target = path or events_path()
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(entry) + "\n")
-    except OSError:
+            handle.write(json.dumps(entry, default=str) + "\n")
+    except (OSError, TypeError, ValueError):
         pass
 
 
-def events_since(since: datetime, *, path: Path | None = None) -> list[dict[str, str]]:
+def note_night(night: Mapping[str, Any], *, night_of: str, path: Path | None = None) -> None:
+    """Add one night of the self-improvement loop to the event log, as the loop recorded it.
+
+    `night` is the loop's own record (what `last-night.json` holds) and `night_of` the
+    date the night belongs to, so a retry after midnight stays with its night.
+    """
+    try:
+        at = datetime.fromisoformat(str(night.get("finished_at") or night.get("started_at")))
+    except ValueError:
+        at = datetime.now(tz=UTC)
+    note_event(
+        NIGHT, str(night.get("error") or night.get("outcome") or ""), now=at, path=path,
+        night=night_of, step=str(night.get("step") or "none"), failed=bool(night.get("error")),
+        runs=dict(night.get("runs") or {}),
+    )
+
+
+def build_days(*, path: Path | None = None, limit: int = 30) -> list[dict[str, Any]]:
+    """The nights the loop worked on a build, newest first, for the Growth page.
+
+    One entry a night: its last run, so a retry replaces the attempt before it. A night
+    that only waited, proposed or was paused isn't a build day.
+    """
+    nights: dict[str, dict[str, Any]] = {}
+    for event in events_since(datetime.min.replace(tzinfo=UTC), path=path):
+        if event.get("kind") == NIGHT and event.get("step") == "build" and event.get("night"):
+            nights[str(event["night"])] = {
+                "night": str(event["night"]), "at": event["at"], "outcome": str(event.get("detail") or ""),
+                "failed": bool(event.get("failed")), "runs": dict(event.get("runs") or {}),
+            }
+    return sorted(nights.values(), key=lambda day: day["night"], reverse=True)[:limit]
+
+
+def _night_fact(event: Mapping[str, Any]) -> str:
+    """One night of the loop as a plain fact for the day's entry."""
+    runs = ", ".join(f"{AGENT_NAMES.get(name, name)} {count}" for name, count in (event.get("runs") or {}).items())
+    did = "failed" if event.get("failed") else {
+        "build": "worked on a build", "evaluate": "looked for the next build", "wait": "waited",
+        "paused": "was paused",
+    }.get(str(event.get("step")), "ran")
+    return f"The nightly self-improvement loop {did}: {event.get('detail')}" + (f" (agent runs: {runs})" if runs else "")
+
+
+def events_since(since: datetime, *, path: Path | None = None) -> list[dict[str, Any]]:
     target = path or events_path()
     if not target.exists():
         return []
@@ -87,7 +139,7 @@ def gather_facts(
     since: datetime,
     builds: list[dict[str, Any]],
     tools_used: dict[str, int],
-    events: list[dict[str, str]],
+    events: list[dict[str, Any]],
 ) -> list[str]:
     """The day's facts in plain words, the only thing the entry may draw on."""
     facts = []
@@ -105,7 +157,9 @@ def gather_facts(
         facts.append(f"Couldn't answer {len(down)} message(s): both the plan and the local model were down.")
         facts.append(f"Last failure: {down[-1].get('detail', '')}")
     for event in events:
-        if event.get("kind") not in {"brain_offline", "brain_down"}:
+        if event.get("kind") == NIGHT:
+            facts.append(_night_fact(event))
+        elif event.get("kind") not in {"brain_offline", "brain_down"}:
             facts.append(f"{event.get('kind')}: {event.get('detail')}")
     return facts
 

@@ -34,6 +34,7 @@ def test_a_run_is_recorded_checked_captioned_and_kept(tmp_path):
     assert json.loads(cast[-1])[1:] == ["o", "ARI: hello\r\n"]
     view = demos.growth_view(root=tmp_path)
     assert view["total"] == 1 and view["passed"] == 1 and "transcript" not in view["runs"][0]
+    assert demos.growth_view(root=tmp_path, events_file=tmp_path / "none.jsonl")["days"] == []
 
 
 def test_without_the_local_model_the_caption_is_plain(tmp_path):

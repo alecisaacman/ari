@@ -199,3 +199,14 @@ held up or failed, each step, the caption, and a replay of the recording at its 
 timing. `python -m ari_core.modules.self_documentation.demos run <id>` runs one now;
 `list` shows the catalog and `due` what would run tonight. `ari api growth --json`
 gives the page's data.
+
+### Build days
+
+The Growth page also lists the nights ARI worked on a build. Each night the
+[self-improvement loop](execution/nightly.md) adds its own record (the step it took,
+the outcome, which agents ran, whether it failed) to ARI's event log
+(`self_record.note_night`). From there it does two things: it becomes a fact in that
+day's entry of ARI's record, and a night whose step was a build shows on the page as a
+build day, with the loop's own words for what happened. One entry a night: a retry
+replaces the attempt before it. Nights that only waited, proposed or were paused are
+in the record but aren't build days.
