@@ -15,16 +15,17 @@ key can't strand a proposal. Every building day becomes a story in the content
 library. The watchdog texts every failure once.
 
 ## Immediate next implementation
-Close the self-improvement loop: seven days after a release, the review reads the
-build log and tool use and says whether what shipped got used. Unused builds weigh
-against similar proposals; used ones raise their priority. A feature that couldn't
-be used (blocked on a setup step) is reported as blocked, not unused.
+Agent coordination: ARI routes builds between Claude Code and Codex CLI, under caps and
+a pause that stops every worker.
+
+The self-improvement loop is closed: seven days after a release, the nightly
+self-evaluation says whether what shipped got used (or was blocked on a setup step,
+failing, or unmeasured), and a proposal like an unused build carries that record
+against it. Left over: putting an approved build like a used one first in the queue.
 
 ## Then, in priority order
-1. Agent coordination: ARI routes builds between Claude Code and Codex CLI, under
-   caps and a pause that stops every worker.
-2. The first produced video (Day 23): needs the voice sample and Replicate connected.
-3. Posting with approval: LinkedIn, then Instagram.
-4. A floating-head narrator.
-5. A local model for ARI's brain, on a bigger Mac.
-6. Phone-side offline capture to GET DONE.
+1. The first produced video (Day 23): needs the voice sample and Replicate connected.
+2. Posting with approval: LinkedIn, then Instagram.
+3. A floating-head narrator.
+4. A local model for ARI's brain, on a bigger Mac.
+5. Phone-side offline capture to GET DONE.

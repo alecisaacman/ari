@@ -43,7 +43,8 @@ evidence` prints what ARI knows about itself:
   (what each part does, how well it works, what was tried and learned), which each
   session reads and rewrites. It is local, not in this public repo.
 - Two weeks of records: tool use and errors, what I said to ARI, what shipped and
-  whether it got used, what the watchdog has open, and API spend by channel.
+  whether it got used (judged a week after each release; see below), what the watchdog
+  has open, and API spend by channel.
 
 The session reads the code it needs to judge, then runs `propose` with the one build
 that would help me most. Only one proposal waits at a time.
@@ -101,6 +102,32 @@ the commits it shipped since the release before, in their own words, and the fil
 they touched. Reviews read it beside tool use, so ARI can judge what was worth building
 and what to build next, and "what did we build this week?" answers from it. It is also
 the raw material for telling the story of building ARI.
+
+## A week after: did it get used?
+
+Seven days after a release goes live, ARI judges it by its first week
+(`ari_core.release_review`). When `ari-live install` logs a release, it also records the
+tools the release added or changed: tool names quoted on a changed line of its code
+(tests and docs don't count). A release logged before that is read from its commits'
+own words. A week later each release is one of:
+
+- **used**: one of its tools answered at least once that week, counted per tool;
+- **unused**: its tools were there all week and nobody called them;
+- **blocked**: its commits name a setup step that still isn't done (an `ari-live
+  connect-…` step, read from the variable that step leaves in `~/ARI/ari.env`, or the
+  voice sample file). Blocked is never counted as unused;
+- **failing**: its tools were called, and every call errored;
+- **unmeasured**: it changed no tool ARI logs (the loop, the watchdog, the hub), so tool
+  use can't say. Unmeasured weighs neither way.
+
+The nightly self-evaluation's evidence lists these first, under
+`did_what_shipped_get_used`, for releases one to four weeks old. When the session
+proposes a build that resembles a judged release (it names one of that release's tools,
+or shares enough of its words), the closest release's record goes into the proposal's
+reason, so I see it when ARI texts me: "Weighing against it: a similar build, …, shipped
+Dec 7 and nobody called calendar_delete in its first week", or "In its favor: … was used
+in its first week: mac_open 12x". A release that shipped a build from the list is named
+by that build (the "ship it" result names its commit). Nothing here calls a model.
 
 ## The build story (the content engine)
 

@@ -316,3 +316,6 @@ class BuildLogRow(Base):
     # [{"sha", "subject", "body"}], oldest first
     commits: Mapped[list[dict[str, str]]] = mapped_column(JSON, default=list)
     files: Mapped[list[str]] = mapped_column(JSON, default=list)
+    # The tools this release added or changed, so ARI can tell a week later whether they
+    # got used. None for a release logged before tools were recorded.
+    tools: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)

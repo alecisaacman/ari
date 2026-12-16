@@ -2,8 +2,9 @@
 
 The nightly self-improvement loop (ari_core.nightly) builds an approved build when there
 is one. When there isn't, it evaluates ARI instead: `evidence` prints what ARI's records
-show (tool use and errors, what Alec asked for, what shipped and whether it's used, what
-the watchdog has open, what ARI spends), the session reads the code it needs to judge,
+show (tool use and errors, what Alec asked for, what shipped and whether it got used in
+its first week (ari_core.release_review), what the watchdog has open, what ARI spends),
+the session reads the code it needs to judge,
 and `propose` puts the one build that would help Alec most on the build list. ARI texts
 him the proposal in the morning; "yes" approves it and the next night builds it.
 
@@ -31,6 +32,7 @@ from ari_core.builds import PROPOSED, decide_build, list_builds, propose_build
 from ari_core.core.env import ari_home
 from ari_core.modules.skills.catalog import list_skill_manifests
 from ari_core.panel import recent_exchange
+from ari_core.release_review import review_releases, track_record, weigh
 
 SOURCE = "ari.self-evaluation"
 # How far back the evidence reaches: long enough to see whether a release got used.
@@ -65,6 +67,8 @@ def evidence(session: Session, *, now: datetime, home: Path | None = None) -> di
     return {
         "now": now.astimezone().strftime("%A %B %-d, %-I:%M %p"),
         "health": audit(session, now=now, home=root),
+        # Early, so it survives the prompt's cut: a week after each release, did it get used?
+        "did_what_shipped_get_used": review_releases(session, now=now, home=root),
         "what_ari_knows_about_itself": known or f"Nothing yet: write it to ~/ARI/state/{SELF_KNOWLEDGE}.",
         "build_list": [build.describe() for build in list_builds(session)],
         "shipped_last_two_weeks": recent_builds(session, since=since),
@@ -162,15 +166,18 @@ def propose(session: Session, *, title: str, why: str, brief: str, now: datetime
     """Put tonight's proposal on the build list, unless one is still waiting on Alec.
 
     One open proposal at a time: a list of unanswered proposals is noise, and the oldest
-    one already says what ARI most wants.
+    one already says what ARI most wants. A proposal that resembles a release judged a
+    week after it shipped carries that record in its reason, so Alec sees it: a similar
+    build that went unused weighs against it, a used one is in its favor.
     """
     waiting = list_builds(session, statuses=(PROPOSED,))
     if waiting:
         return f"not proposed: “{waiting[0].title}” is still waiting for Alec to answer"
-    build, is_new = propose_build(session, title=title, why=why, brief=brief, now=now, source=SOURCE)
+    weighed, direction = weigh(why, track_record(session, title=title, brief=brief, now=now))
+    build, is_new = propose_build(session, title=title, why=weighed, brief=brief, now=now, source=SOURCE)
     if not is_new:
         return f"not proposed: “{build.title}” is already on the list ({build.status})"
-    return f"proposed: {build.title}"
+    return f"proposed: {build.title}" + (f" (weighed {direction} by a similar release)" if direction else "")
 
 
 def decide_waiting(session: Session, decision: str, *, now: datetime) -> str:
