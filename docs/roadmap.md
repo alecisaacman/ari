@@ -20,12 +20,14 @@ The hub is where ARI is seen and steered. It matters more than any new surface.
 
 ## Next
 
-### 1. Close the self-improvement loop
+### 1. Close the self-improvement loop (built)
 
-Seven days after a release, the review reads the build log and tool use and says
-whether what shipped got used. Unused builds weigh against similar proposals; used ones
-raise their priority. A feature that couldn't be used (blocked on a setup step) is
-reported as blocked, not unused.
+Seven days after a release, the nightly self-evaluation reads the build log and tool use
+and says whether what shipped got used, blocked on a setup step, failing, or unmeasured
+(see [self-review.md](self-review.md)). A proposal like an unused build carries that
+record against it; one like a used build carries it in its favor. Still to do: an
+approved build like a used one goes ahead of the others in the nightly queue (today the
+oldest approved builds first).
 
 ### 2. Agent coordination: the hummingbird as conductor
 
